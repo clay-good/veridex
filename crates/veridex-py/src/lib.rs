@@ -416,6 +416,24 @@ fn catalog() -> PyResult<String> {
     Ok(veridex_core::render_catalog_json(&engine.catalog()))
 }
 
+/// `veridex.catalog_with_packs(packs) -> str`
+///
+/// The catalog a `veridex.check_with_packs(path, packs)` run would execute, listed before the run:
+/// every built-in check exactly as `veridex.catalog()` gives it, then each pack's checks, each
+/// carrying a `pack` object with the pack's name and version. Built through the same function the
+/// run builds its engine with, so the two cannot disagree — and packs that collide are refused here
+/// with the same `ValueError` the run would raise.
+#[pyfunction]
+fn catalog_with_packs(packs: Vec<PyRef<'_, PyCheckPack>>) -> PyResult<String> {
+    let packs = core_packs(packs)?;
+    let engine = veridex_core::checks::engine_with_packs(
+        &veridex_core::engine::Tolerances::default(),
+        packs,
+    )
+    .map_err(to_py_err)?;
+    Ok(veridex_core::render_catalog_json(&engine.catalog()))
+}
+
 /// `veridex.keygen() -> (str, str)`
 ///
 /// Generate a fresh Ed25519 signing keypair, returning `(secret_key_hex, public_key_hex)`. The
@@ -1152,6 +1170,7 @@ fn veridex(m: &Bound<'_, PyModule>) -> PyResult<()> {
     )?;
     m.add_class::<PyCheckPack>()?;
     m.add_function(wrap_pyfunction!(check_with_packs, m)?)?;
+    m.add_function(wrap_pyfunction!(catalog_with_packs, m)?)?;
     m.add_function(wrap_pyfunction!(check, m)?)?;
     m.add_function(wrap_pyfunction!(check_sarif, m)?)?;
     m.add_function(wrap_pyfunction!(check_html, m)?)?;
@@ -1561,7 +1580,8 @@ fn check_with_packs(
         veridex_core::RunControl::default(),
         None,
         packs,
-    );
+    )
+    .map_err(to_py_err)?;
     let dataset_id = out.ingested.dataset.id.clone();
     Ok(veridex_core::render_json_with_readiness(
         &out.verdict,

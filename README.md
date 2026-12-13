@@ -379,6 +379,7 @@ pack.add_check(
 )
 report = json.loads(veridex.check_with_packs("my-dataset/", [pack]))
 print(report["verdict"]["packs"])                    # [{'name': 'mylab', 'version': '1.0.0'}]
+catalog = json.loads(veridex.catalog_with_packs([pack]))  # the catalog that run executes, before it runs
 ```
 
 The callable is handed the CDM as a JSON string and returns findings. A pack is *added* to the
@@ -387,7 +388,8 @@ is inside the result content hash, so a run under a larger catalog is a differen
 rather than looking like a disagreement about the data. A check that raises, returns something else,
 or emits a code it did not declare is recorded as **errored** — the run continues and the verdict
 says that check failed to run, which is the one thing a plugin surface must never turn into "found
-nothing". `veridex.PLUGIN_API_VERSION` is the contract a pack declares; an incompatible major is
+nothing". Two packs under one name are refused with a `ValueError` naming it, whether or not their
+ids collide. `veridex.PLUGIN_API_VERSION` is the contract a pack declares; an incompatible major is
 refused rather than partially loaded.
 
 Build the extension locally with [maturin](https://github.com/PyO3/maturin):

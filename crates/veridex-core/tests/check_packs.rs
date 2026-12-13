@@ -184,21 +184,129 @@ fn a_pack_name_that_is_not_a_namespace_is_refused() {
     );
 }
 
-/// Two packs cannot shadow each other, and a pack cannot shadow the catalog — the same refusal
-/// `register` already made for a duplicate id.
+/// Two packs cannot share a namespace, even when their ids happen not to collide: a verdict that
+/// records `mylab` at two versions cannot say which one raised a `mylab/…` finding.
 #[test]
-fn two_packs_cannot_register_the_same_id() {
-    let first = pack("mylab", "mylab/house-rule").unwrap();
-    let second = pack("mylab", "mylab/house-rule").unwrap();
+fn two_packs_cannot_claim_one_namespace() {
+    let first = CheckPack::new("mylab", "1.0.0", vec![Box::new(AlwaysFires("mylab/one"))]).unwrap();
+    let second =
+        CheckPack::new("mylab", "2.0.0", vec![Box::new(AlwaysFires("mylab/two"))]).unwrap();
     let builder = veridex_core::engine::Engine::builder()
         .register_pack(first)
         .expect("the first registers");
-    assert!(
-        matches!(
-            builder.register_pack(second),
-            Err(RegistryError::DuplicateId("mylab/house-rule"))
-        ),
+    assert_eq!(
+        builder.register_pack(second).err(),
+        Some(RegistryError::DuplicatePack("mylab".to_string())),
+        "a second pack under a taken namespace must be refused by name"
+    );
+}
+
+/// A pack cannot shadow its own check either — the same refusal `register` already made for a
+/// duplicate id, however it arrives.
+#[test]
+fn one_id_registered_twice_is_refused() {
+    let twice = CheckPack::new(
+        "mylab",
+        "1.0.0",
+        vec![
+            Box::new(AlwaysFires("mylab/house-rule")),
+            Box::new(AlwaysFires("mylab/house-rule")),
+        ],
+    );
+    let refused = twice.and_then(|p| {
+        veridex_core::engine::Engine::builder()
+            .register_pack(p)
+            .map(|_| ())
+    });
+    assert_eq!(
+        refused.err(),
+        Some(RegistryError::DuplicateId("mylab/house-rule")),
         "a duplicate id must be refused however it arrives"
+    );
+}
+
+/// The catalog a pack-extended run executes is inspectable before the run, and says which pack
+/// each check came from — while the built-in catalog renders exactly as it did before packs.
+#[test]
+fn the_catalog_names_the_pack_each_check_came_from() {
+    let tolerances = veridex_core::engine::Tolerances::default();
+    let plain = veridex_core::checks::engine_with_packs(&tolerances, vec![]).unwrap();
+    let extended = veridex_core::checks::engine_with_packs(
+        &tolerances,
+        vec![pack("mylab", "mylab/house-rule").unwrap()],
+    )
+    .unwrap();
+    let catalog = extended.catalog();
+    assert_eq!(
+        catalog.len(),
+        plain.catalog().len() + 1,
+        "beside, not instead"
+    );
+    let theirs = catalog
+        .iter()
+        .find(|c| c.id == "mylab/house-rule")
+        .expect("the pack's check is listed");
+    assert_eq!(
+        theirs.pack,
+        Some(veridex_core::engine::PackRecord {
+            name: "mylab".into(),
+            version: "0.1.0".into(),
+        })
+    );
+    assert!(
+        catalog
+            .iter()
+            .filter(|c| c.id != "mylab/house-rule")
+            .all(|c| c.pack.is_none()),
+        "a built-in check is never attributed to a pack"
+    );
+    // The built-in catalog's JSON carries no `pack` key at all, so `veridex checks --json` is
+    // byte-identical to what it was; the extended one carries it on the pack's entry only.
+    let plain_json = veridex_core::render_catalog_json(&plain.catalog());
+    assert!(!plain_json.contains("\"pack\""), "{plain_json}");
+    let extended_json: serde_json::Value =
+        serde_json::from_str(&veridex_core::render_catalog_json(&catalog)).unwrap();
+    let entries = extended_json.as_array().unwrap();
+    assert_eq!(
+        entries.iter().filter(|e| e.get("pack").is_some()).count(),
+        1
+    );
+    assert_eq!(
+        entries.last().unwrap()["pack"],
+        serde_json::json!({"name": "mylab", "version": "0.1.0"})
+    );
+}
+
+/// Colliding packs handed to the pipeline are refused, not a panic: a pack written in Python
+/// arrives at runtime, so a collision is the caller's input rather than a bug in this crate.
+#[test]
+fn colliding_packs_in_a_run_are_refused_rather_than_panicking() {
+    let ingested = veridex_core::Ingested {
+        dataset: dataset(),
+        report: veridex_core::adapter::IngestReport {
+            format_id: "test",
+            source_version: None,
+            coverage: veridex_core::adapter::Coverage::Full,
+            mapped_fields: vec![],
+            unmapped_fields: vec![],
+            unread_sources: vec![],
+            omitted_fields: vec![],
+        },
+    };
+    let out = veridex_core::pipeline::check_ingested_with_packs(
+        ingested,
+        &veridex_core::RunConfig::default(),
+        None,
+        veridex_core::RunControl::default(),
+        None,
+        vec![
+            pack("mylab", "mylab/house-rule").unwrap(),
+            pack("mylab", "mylab/house-rule").unwrap(),
+        ],
+    );
+    assert_eq!(
+        out.err(),
+        Some(RegistryError::DuplicatePack("mylab".to_string()))
     );
 }
 
@@ -286,7 +394,8 @@ fn a_pack_loaded_through_the_pipeline_runs_beside_the_catalog() {
         veridex_core::RunControl::default(),
         None,
         vec![pack("mylab", "mylab/house-rule").expect("a valid pack")],
-    );
+    )
+    .expect("one pack cannot collide");
     // Every catalog check still ran: a pack adds, it does not replace.
     assert_eq!(
         with_pack.verdict.executed_checks.len(),

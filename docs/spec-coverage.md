@@ -54,7 +54,7 @@ reasoning in an `Implemented in v0.1` note beside it.
 | `extensibility` | Custom checks are first-class | `crates/veridex-core/src/engine.rs` | `check_packs::a_packs_finding_is_attributable_to_it` |
 | `extensibility` | Custom adapters and extractors | `crates/veridex-core/src/adapter/mod.rs` | `adapter_registry::recognized_source_ingests` |
 | `extensibility` | Check-pack distribution and provenance | `crates/veridex-core/src/engine.rs` | `check_packs::a_pack_loaded_through_the_pipeline_runs_beside_the_catalog` |
-| `extensibility` | Untrusted plugins cannot forge trust | `crates/veridex-core/src/certificate/signing.rs` | `check_packs::two_packs_cannot_register_the_same_id` |
+| `extensibility` | Untrusted plugins cannot forge trust | `crates/veridex-core/src/certificate/signing.rs` | `check_packs::two_packs_cannot_claim_one_namespace` |
 | `provenance-lineage` | Provenance model | `crates/veridex-core/src/cdm.rs` | `scoring::coverage_counts_known_and_asserted_separately` |
 | `provenance-lineage` | Known / asserted / unknown separation | `crates/veridex-core/src/certificate/coverage.rs` | `scoring::placeholder_value_does_not_count_toward_coverage` |
 | `provenance-lineage` | Lineage graph | `crates/veridex-core/src/emit.rs` | `emit::prov_attributes_and_derives_from_known_elements` |

@@ -116,6 +116,7 @@ pub fn check_ingested_cached(
         cached,
         Vec::new(),
     )
+    .expect("the standard catalog has unique ids, and no pack was given to collide with it")
 }
 
 /// As [`check_ingested_cached`], with third-party [`CheckPack`](crate::engine::CheckPack)s loaded
@@ -126,10 +127,11 @@ pub fn check_ingested_cached(
 /// are *added*, never substituted, and the verdict records each one by name and version so a run
 /// under a larger catalog says so rather than looking like a disagreement about the data.
 ///
-/// A duplicate or mis-namespaced pack is a programming error at this point: the pack type validates
-/// itself at construction, so the only way to reach a conflict here is to register two packs that
-/// collide. That is reported by panicking rather than silently dropping a check, because a run
-/// missing a check it was asked for is exactly what the pack record exists to prevent.
+/// Packs that collide — two claiming one namespace, or one check id registered twice — are refused
+/// with the [`RegistryError`](crate::engine::RegistryError) that names them, before anything is
+/// checked. Never dropped: a run missing a check it was asked for is exactly what the pack record
+/// exists to prevent. And never a panic: a pack written in Python arrives at runtime, so a
+/// collision is the caller's input, not a bug in this crate.
 pub fn check_ingested_with_packs(
     mut ingested: Ingested,
     run_config: &RunConfig,
@@ -137,7 +139,7 @@ pub fn check_ingested_with_packs(
     control: crate::engine::RunControl<'_>,
     cached: Option<crate::engine::CachedInput>,
     packs: Vec<crate::engine::CheckPack>,
-) -> CheckOutput {
+) -> Result<CheckOutput, crate::engine::RegistryError> {
     // Normalize episode/stream order before validating so the verdict and reports are
     // order-independent, matching the order-independent content hash. The hash itself is unaffected
     // (it canonicalizes order internally); this aligns what the checks and reports see with it.
@@ -148,16 +150,10 @@ pub fn check_ingested_with_packs(
     // break certificate round-tripping) so the checks and the recorded snapshot agree.
     let mut run_config = run_config.clone();
     run_config.tolerances = run_config.tolerances.finite_or_default();
-    // The standard check set has unique ids by construction (asserted by tests). Build it with the
-    // run's tolerances so a configured threshold takes effect.
-    let mut builder = crate::checks::default_builder_with(&run_config.tolerances)
-        .expect("standard checks have unique ids");
-    for pack in packs {
-        builder = builder
-            .register_pack(pack)
-            .expect("a check-pack's ids do not collide with the catalog's or another pack's");
-    }
-    let engine = builder.build();
+    // Built with the run's tolerances so a configured threshold takes effect. The standard check
+    // set has unique ids by construction (asserted by tests); a pack can still collide, and that is
+    // refused here, before any check runs.
+    let engine = crate::checks::engine_with_packs(&run_config.tolerances, packs)?;
     // Carry what the ingest actually covered into the verdict, so a sampled run is never readable as
     // a whole-dataset one — in the report, and under a certificate's signature.
     let coverage = match &ingested.report.coverage {
@@ -191,9 +187,9 @@ pub fn check_ingested_with_packs(
         &ProvenanceCoverage::of_with_attested(&ingested.dataset, &attested_keys),
     );
 
-    CheckOutput {
+    Ok(CheckOutput {
         ingested,
         verdict,
         trust,
-    }
+    })
 }

@@ -17,9 +17,16 @@
       skipped in the digest, so every existing result hash is unchanged.
 - [x] The certificate and the terminal report state the packs a run used; a run with no packs prints
       nothing new, so existing output and hashes are unchanged.
-- [ ] `veridex checks --json` lists pack-provided checks with their pack, so the catalog a run used
-      is inspectable before the run. (Not in this slice: `checks` builds the standard catalog and
-      takes no pack, so there is nothing yet for it to list.)
+- [x] The catalog lists pack-provided checks with their pack, so the catalog a run used is
+      inspectable before the run. Each `CheckInfo` carries an optional `pack` record, left out of the
+      JSON for built-in checks, so `veridex checks --json` is byte-identical. The listing is
+      `veridex.catalog_with_packs(packs)` in Python: the CLI links no packs (no dynamic loading, by
+      design), so it has none to list, and `catalog_with_packs([])` equals `veridex checks --json`.
+- [x] Colliding packs are refused by name, never a panic, and a namespace belongs to one pack: a
+      second pack under a taken name is refused even when no id collides
+      (`RegistryError::DuplicatePack`), because a verdict recording `mylab` at two versions cannot say
+      which raised a `mylab/…` finding. Found while closing the item above: two Python packs passed
+      to `check_with_packs` raised `PanicException`, which `except Exception` does not catch.
 
 ## P3 — proof
 

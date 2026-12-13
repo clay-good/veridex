@@ -132,6 +132,23 @@ pub fn default_engine_with(t: &Tolerances) -> Result<Engine, RegistryError> {
     Ok(default_builder_with(t)?.build())
 }
 
+/// The standard catalog at the given [`Tolerances`] with `packs` registered beside it.
+///
+/// The one place a run and a catalog listing assemble a pack-extended engine, so the checks
+/// `veridex.catalog_with_packs` lists are the checks `veridex.check_with_packs` runs. Packs that
+/// collide — two claiming one namespace, or one id registered twice — are refused by name here
+/// rather than at some later point in a run.
+pub fn engine_with_packs(
+    t: &Tolerances,
+    packs: Vec<crate::engine::CheckPack>,
+) -> Result<Engine, RegistryError> {
+    let mut builder = default_builder_with(t)?;
+    for pack in packs {
+        builder = builder.register_pack(pack)?;
+    }
+    Ok(builder.build())
+}
+
 /// The standard catalog as a builder, for a caller that will add check-packs to it before building.
 ///
 /// Exposed so the pipeline can load packs *beside* the catalog rather than in place of it: the

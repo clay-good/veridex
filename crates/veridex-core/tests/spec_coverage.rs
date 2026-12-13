@@ -268,7 +268,7 @@ const COVERAGE: &[(&str, &str, &str, &str)] = &[
         "extensibility",
         "Untrusted plugins cannot forge trust",
         "crates/veridex-core/src/certificate/signing.rs",
-        "check_packs::two_packs_cannot_register_the_same_id",
+        "check_packs::two_packs_cannot_claim_one_namespace",
     ),
     // ---- provenance-lineage ----
     (

@@ -39,7 +39,10 @@ SHALL be discoverable, and breaking changes SHALL only occur on a major version.
      the same model every built-in check reads — and returns findings as dicts. A check that raises,
      returns something else, or emits a code it did not declare is recorded as **errored**, so the
      run continues and the verdict says the check failed to run rather than that it found nothing,
-     which is the one outcome a plugin surface must never have.
+     which is the one outcome a plugin surface must never have. `veridex.catalog_with_packs(packs)`
+     lists what that run executes before it runs, each pack's checks naming their pack; both build
+     their engine through `veridex_core::checks::engine_with_packs`, which refuses colliding packs —
+     one id twice, or two packs under one namespace — by name rather than panicking.
 
      Nothing is loaded from a path at runtime, in either language: a plugin that can read the dataset
      can also read the signing key, so a pack is code the caller themself links or defines. See

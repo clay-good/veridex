@@ -62,6 +62,14 @@ pub enum RegistryError {
         /// The offending check id.
         check: &'static str,
     },
+
+    /// A second pack claimed a namespace another pack already holds.
+    ///
+    /// Refused even when the two packs' ids happen not to collide: a verdict recording `mylab` at
+    /// two versions cannot say which one raised a `mylab/…` finding, so the namespace is the
+    /// unit of accountability rather than the id.
+    #[error("check-pack `{0}` is already registered: a namespace belongs to one pack")]
+    DuplicatePack(String),
 }
 
 /// Numeric tolerances for the checks that take one. Applied when the engine's checks are built, so
@@ -660,6 +668,7 @@ pub struct EngineBuilder {
     checks: Vec<Box<dyn Check>>,
     seen: BTreeSet<&'static str>,
     packs: Vec<PackRecord>,
+    pack_of: BTreeMap<&'static str, PackRecord>,
 }
 
 impl EngineBuilder {
@@ -677,19 +686,28 @@ impl EngineBuilder {
     ///
     /// Fails on a duplicate id exactly as [`EngineBuilder::register`] does, so a pack cannot shadow
     /// a built-in check or another pack's.
+    ///
+    /// Fails too on a pack whose name another registered pack already holds
+    /// ([`RegistryError::DuplicatePack`]), whether or not their ids collide.
     pub fn register_pack(mut self, pack: CheckPack) -> Result<Self, RegistryError> {
         let CheckPack {
             name,
             version,
             checks,
         } = pack;
-        for check in checks {
-            self = self.register(check)?;
+        if self.packs.iter().any(|p| p.name == name) {
+            return Err(RegistryError::DuplicatePack(name.to_string()));
         }
-        self.packs.push(PackRecord {
+        let record = PackRecord {
             name: name.to_string(),
             version: version.to_string(),
-        });
+        };
+        for check in checks {
+            let id = check.id();
+            self = self.register(check)?;
+            self.pack_of.insert(id, record.clone());
+        }
+        self.packs.push(record);
         self.packs.sort();
         Ok(self)
     }
@@ -699,6 +717,7 @@ impl EngineBuilder {
         Engine {
             checks: self.checks,
             packs: self.packs,
+            pack_of: self.pack_of,
         }
     }
 }
@@ -724,12 +743,19 @@ pub struct CheckInfo {
     /// Which of `finding_codes` mean the check could not measure, rather than that it measured
     /// something wrong. See [`Check::abstention_codes`].
     pub abstention_codes: &'static [&'static str],
+    /// The check-pack that contributed this check, or `None` for the built-in catalog.
+    ///
+    /// Left out of the JSON when `None`, so the built-in catalog renders byte-identically to how it
+    /// did before packs existed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pack: Option<PackRecord>,
 }
 
 /// A registry of checks that can validate a CDM.
 pub struct Engine {
     checks: Vec<Box<dyn Check>>,
     packs: Vec<PackRecord>,
+    pack_of: BTreeMap<&'static str, PackRecord>,
 }
 
 impl Engine {
@@ -757,6 +783,7 @@ impl Engine {
                 version: c.version(),
                 finding_codes: c.finding_codes(),
                 abstention_codes: c.abstention_codes(),
+                pack: self.pack_of.get(c.id()).cloned(),
             })
             .collect()
     }

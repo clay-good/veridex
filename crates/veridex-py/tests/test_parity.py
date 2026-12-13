@@ -969,6 +969,70 @@ def test_a_python_pack_is_refused_the_same_way_a_rust_one_is(tmp_path):
         raise AssertionError("a pack must not be mistakable for the catalog")
 
 
+def test_the_catalog_a_pack_run_executes_is_listed_before_the_run():
+    """`catalog_with_packs` lists exactly what `check_with_packs` would run, naming each pack.
+
+    The built-in entries are byte-for-byte `veridex.catalog()`, which is `veridex checks --json`, so
+    a pack adds entries and changes none.
+    """
+    pack = veridex.CheckPack("mylab", "1.0.0")
+    pack.add_check(
+        id="mylab/gripper-recorded",
+        title="The gripper stream is present",
+        run=lambda cdm: [],
+        codes=["MYLAB.NO_GRIPPER"],
+        category="structural",
+    )
+    plain = json.loads(veridex.catalog())
+    extended = json.loads(veridex.catalog_with_packs([pack]))
+    assert extended[: len(plain)] == plain, "a pack adds entries and changes none"
+    assert all("pack" not in c for c in plain), "the built-in catalog names no pack"
+    assert extended[len(plain) :] == [
+        {
+            "id": "mylab/gripper-recorded",
+            "title": "The gripper stream is present",
+            "category": "structural",
+            "default_severity": "warning",
+            "scope": "dataset",
+            "version": "1",
+            "finding_codes": ["MYLAB.NO_GRIPPER"],
+            "abstention_codes": [],
+            "pack": {"name": "mylab", "version": "1.0.0"},
+        }
+    ], extended[len(plain) :]
+    # With no packs it *is* the catalog.
+    assert json.loads(veridex.catalog_with_packs([])) == plain
+
+
+def test_colliding_python_packs_are_refused_not_a_panic(tmp_path):
+    """Two packs under one namespace raise ValueError from both entry points, never a PanicException.
+
+    A panic here is not even an `Exception` in Python, so `except Exception` around a run would
+    not catch it.
+    """
+    dataset = _demo_dataset(tmp_path)
+
+    def mylab(version, check_id):
+        p = veridex.CheckPack("mylab", version)
+        p.add_check(
+            id=check_id, title="x", run=lambda cdm: [], codes=["MYLAB.X"], category="structural"
+        )
+        return p
+
+    # The same id twice, and two versions of one namespace with distinct ids: both are collisions.
+    for second in (mylab("2.0.0", "mylab/x"), mylab("2.0.0", "mylab/y")):
+        for call in (
+            lambda: veridex.check_with_packs(str(dataset), [mylab("1.0.0", "mylab/x"), second]),
+            lambda: veridex.catalog_with_packs([mylab("1.0.0", "mylab/x"), second]),
+        ):
+            try:
+                call()
+            except ValueError as e:
+                assert "already registered" in str(e), str(e)
+            else:
+                raise AssertionError("colliding packs must be refused")
+
+
 def test_a_python_check_that_misbehaves_is_errored_not_silent(tmp_path):
     """The one outcome a plugin surface must never have is "found nothing"."""
     dataset = _demo_dataset(tmp_path)

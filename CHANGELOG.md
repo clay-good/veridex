@@ -10,6 +10,20 @@ change. Runs end-to-end: ingest → validate → score → report → sign.
 
 ### Added
 
+- **The catalog a pack-extended run executes is listed before the run, and colliding packs are
+  refused rather than crashing it.** `veridex.catalog_with_packs(packs)` returns every built-in
+  check exactly as `veridex checks --json` does, then each pack's checks carrying a
+  `"pack": {"name", "version"}` record. The listing and `check_with_packs` build their engine through
+  one function (`checks::engine_with_packs`), so they cannot disagree. Closing this found two
+  defects. Two Python packs that collided made `check_with_packs` **panic**: the pipeline treated a
+  collision as a Rust programming error, but a Python pack arrives at runtime, and a
+  `PanicException` is not caught by `except Exception`. It is now a `ValueError` naming the pack, and
+  `pipeline::check_ingested_with_packs` returns the `RegistryError`. And the registry checked ids,
+  not namespaces, so two packs both named `mylab` with different ids both loaded and the verdict
+  recorded `mylab` at two versions; a namespace now belongs to one pack
+  (`RegistryError::DuplicatePack`). The built-in catalog's JSON carries no `pack` key, so nothing
+  that loads no pack changes.
+
 - **The mutation sweep run over this stretch's own new code, as the house rule requires.** Four
   comparisons were added across the KITTI reader, the two new calibration rules, the registry's
   bounds and the label's cell renderer (the rest of the new logic is `==` and `is_empty`, which this

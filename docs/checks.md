@@ -617,7 +617,10 @@ refused instead of being rewritten — the id in a pack's source is the id in ev
 reader tracing a finding back to the code that raised it finds the same string. A pack may not
 take a built-in family's name: a built-in id carries no `/`, so `structural/duplicate-episode`
 cannot collide with `structural.duplicate-episode`, but it would sit in a report looking exactly
-like it. And a pack cannot sign anything — a `Check` returns findings, and signing is reachable
+like it. A namespace belongs to one pack: a second pack under a name already loaded is refused even
+when the two packs' ids do not collide, because a verdict recording `mylab` at two versions cannot
+say which one raised a `mylab/…` finding. A collision is a refusal naming the pack, never a crash.
+And a pack cannot sign anything — a `Check` returns findings, and signing is reachable
 only from the issuer's own key through `veridex certify`.
 
 A run that loads no pack is unchanged in every respect: no line in the report, no field in the
@@ -646,7 +649,14 @@ pack.add_check(
     ],
 )
 report = veridex.check_with_packs("my-dataset/", [pack])
+catalog = veridex.catalog_with_packs([pack])   # what that run executes, listed before it runs
 ```
+
+`catalog_with_packs` is the catalog that run would execute: every built-in entry exactly as
+`veridex.catalog()` (and so `veridex checks --json`) gives it, then each pack's checks carrying a
+`"pack": {"name", "version"}` object. The run and the listing build their engine through one
+function, so they cannot disagree. The built-in catalog has no `pack` key at all; the CLI loads no
+packs, so `veridex checks --json` is unchanged.
 
 The callable is handed the CDM as a **JSON string** — the same model every built-in check reads — and
 returns a list of `{"code", "message"}` objects, optionally with `severity`, `episode`, `stream`,
