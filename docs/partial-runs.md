@@ -11,14 +11,16 @@ memory, because the frame count is a product of two numbers the file itself cont
 **decompression budget** for compressed containers (MCAP chunks and LeRobot Parquet), capping
 expansion at 100x the file's own size with a 64 MiB floor — so a small file cannot unpack into a
 gigabyte, while a genuinely large log keeps a proportionate allowance. And a **source-size ceiling**
-(4 GiB by default) on one source file. ASAM MF4 and a SQLite rosbag2 `.db3` are random-access
-containers — the block graph is a web of offsets, SQLite seeks — so a full read holds each whole by
-design (an MF4 under `--metadata-only` holds only its metadata blocks), and a file past the ceiling is refused on `stat`, before the allocation. Without it the run does not
-fail with a verdict, it fails with the process: a failed allocation aborts, and the OOM killer does
-not wait for that. **MCAP and ROS 1 bags are streamed** — a `.mcap` file, a rosbag2 bag's `.mcap`
-shards and a ROS 1 `.bag` are read a record at a time, so what stays resident is one chunk rather
-than the recording (a 1.1 GB drive checks in about 75 MB) — and the ceiling still applies to them as
-a bound on the work one ingest takes on. The refusal points at
+(4 GiB by default) on one source file. An ASAM MF4 is a random-access container — its block graph
+is a web of offsets — so a full read holds it whole by design (under `--metadata-only` it holds only
+its metadata blocks), and a file past the ceiling is refused on `stat`, before the allocation.
+Without it the run does not fail with a verdict, it fails with the process: a failed allocation
+aborts, and the OOM killer does not wait for that. **Everything else is streamed**: a `.mcap` file, a
+rosbag2 bag's `.mcap` shards and a ROS 1 `.bag` are read a record at a time, and a rosbag2 `.db3` a
+SQLite page at a time, so what stays resident is one chunk or one b-tree path rather than the
+recording (a 1.1 GB MCAP drive checks in about 75 MB, a 412 MB `.db3` in 26 MB). A zstd-compressed
+`.db3` is the exception: it is unpacked whole, under the decompression budget. The ceiling still
+applies to every format as a bound on the work one ingest takes on. The refusal points at
 `--metadata-only`, which reads any of those three from its headers at any size. Raise any of the
 three with `--max-frames <n>` / `--max-decompression-ratio <n>` / `--max-source-bytes <n>`, or remove
 one with `0`.

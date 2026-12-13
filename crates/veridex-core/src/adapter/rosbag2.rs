@@ -600,13 +600,20 @@ fn read_shard(
     frames: &mut super::FrameBudget,
     bytes_budget: &mut super::DecompressionBudget,
 ) -> Result<(), IngestError> {
+    // A plain shard is read a page at a time from the file, so it is never resident whole.
+    if !is_zstd_shard(path) {
+        let file = std::fs::File::open(path).map_err(|e| IngestError::Io(e.to_string()))?;
+        let db = SqliteDb::open_file(file)
+            .map_err(|e| parse_error(format!("{}: {e}", display(path))))?;
+        return read_db(path, &db, contents, frames, bytes_budget);
+    }
     let raw = std::fs::read(path).map_err(|e| IngestError::Io(e.to_string()))?;
     // A compressed shard is unpacked under the same budget that bounds every other container in this
     // crate, and bounded *during* the read rather than charged after it: the cap handed to the
     // decoder is what the budget has left, so a zstd bomb is stopped by the bound instead of merely
-    // billed for once the memory is gone. The whole `.db3` has to be resident either way — SQLite is
-    // a random-access format and the b-tree walk seeks — so this is one allocation, not a stream.
-    let bytes = if is_zstd_shard(path) {
+    // billed for once the memory is gone. A compressed `.db3` has to be resident once unpacked — the
+    // b-tree walk seeks, and a zstd stream cannot — so this is one allocation, not a stream.
+    let bytes = {
         let cap = bytes_budget.remaining().unwrap_or(u64::MAX);
         let decoder = zstd::stream::read::Decoder::new(raw.as_slice()).map_err(|e| {
             parse_error(format!(
@@ -629,11 +636,19 @@ fn read_shard(
         })?;
         bytes_budget.take(FORMAT, out.len() as u64)?;
         out
-    } else {
-        raw
     };
     let db = SqliteDb::open(&bytes).map_err(|e| parse_error(format!("{}: {e}", display(path))))?;
+    read_db(path, &db, contents, frames, bytes_budget)
+}
 
+/// Read one opened `.db3` into `contents`, charging the ingest budgets as rows arrive.
+fn read_db(
+    path: &Path,
+    db: &SqliteDb<'_>,
+    contents: &mut BagContents,
+    frames: &mut super::FrameBudget,
+    bytes_budget: &mut super::DecompressionBudget,
+) -> Result<(), IngestError> {
     // --- topics ------------------------------------------------------------------------------
     let (topics_root, topics_sql) = db
         .table_def("topics")

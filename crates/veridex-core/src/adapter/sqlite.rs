@@ -93,9 +93,16 @@ impl Value {
     }
 }
 
-/// A read-only view over a SQLite database held in memory.
+/// Where a database's pages come from: a slice already in memory, or the file itself, read a page
+/// at a time so a database is never resident whole.
+enum Pages<'a> {
+    Slice(&'a [u8]),
+    File(std::cell::RefCell<std::fs::File>),
+}
+
+/// A read-only view over a SQLite database, in memory or read from its file page by page.
 pub(crate) struct SqliteDb<'a> {
-    bytes: &'a [u8],
+    pages: Pages<'a>,
     page_size: usize,
     /// Page size minus the reserved trailer each page ends with (§1.3). Every payload length in the
     /// format is measured against this, not the page size.
@@ -141,6 +148,24 @@ impl<'a> SqliteDb<'a> {
     /// because reading UTF-16 text as UTF-8 would put mojibake into stream names and provenance
     /// rather than admitting the file was not understood.
     pub(crate) fn open(bytes: &'a [u8]) -> Result<Self, SqliteError> {
+        Self::with_header(bytes, bytes.len() as u64, Pages::Slice(bytes))
+    }
+
+    /// [`SqliteDb::open`] over a file, which is read a page at a time as the walk asks for pages:
+    /// what stays resident is the pages on the current path down the b-tree, not the database.
+    pub(crate) fn open_file(mut file: std::fs::File) -> Result<Self, SqliteError> {
+        use std::io::{Read, Seek, SeekFrom};
+        let io = |e: std::io::Error| SqliteError(format!("the database could not be read: {e}"));
+        let len = file.seek(SeekFrom::End(0)).map_err(io)?;
+        let mut header = vec![0u8; len.min(100) as usize];
+        file.seek(SeekFrom::Start(0)).map_err(io)?;
+        file.read_exact(&mut header).map_err(io)?;
+        let pages = Pages::File(std::cell::RefCell::new(file));
+        Self::with_header(&header, len, pages)
+    }
+
+    /// Validate the 100-byte header `bytes` begins with, for a database of `len` bytes.
+    fn with_header(bytes: &[u8], len: u64, pages: Pages<'a>) -> Result<Self, SqliteError> {
         if bytes.len() < 100 {
             return err("file is shorter than a SQLite header");
         }
@@ -171,7 +196,7 @@ impl<'a> SqliteDb<'a> {
                 ))
             }
         }
-        let pages_on_disk = (bytes.len() / page_size) as u32;
+        let pages_on_disk = u32::try_from(len / page_size as u64).unwrap_or(u32::MAX);
         let declared = u32::from_be_bytes([bytes[28], bytes[29], bytes[30], bytes[31]]);
         // The smaller wins. A truncated file whose header still claims the original page count is
         // the ordinary shape of an interrupted recording, and it is read as far as it goes.
@@ -184,7 +209,7 @@ impl<'a> SqliteDb<'a> {
             return err("database contains no complete pages");
         }
         Ok(SqliteDb {
-            bytes,
+            pages,
             page_size,
             usable: page_size - reserved,
             page_count,
@@ -192,18 +217,30 @@ impl<'a> SqliteDb<'a> {
     }
 
     /// The bytes of page `n` (1-indexed), or an error naming the page that is out of range.
-    fn page(&self, n: u32) -> Result<&'a [u8], SqliteError> {
+    fn page(&self, n: u32) -> Result<std::borrow::Cow<'a, [u8]>, SqliteError> {
         if n == 0 || n > self.page_count {
             return err(format!(
                 "page {n} is outside the database (it has {} pages)",
                 self.page_count
             ));
         }
-        let start = (n as usize - 1) * self.page_size;
-        let end = start + self.page_size;
-        self.bytes
-            .get(start..end)
-            .ok_or_else(|| SqliteError(format!("page {n} is truncated")))
+        let start = (n as u64 - 1) * self.page_size as u64;
+        match &self.pages {
+            Pages::Slice(bytes) => usize::try_from(start)
+                .ok()
+                .and_then(|start| bytes.get(start..start.checked_add(self.page_size)?))
+                .map(std::borrow::Cow::Borrowed)
+                .ok_or_else(|| SqliteError(format!("page {n} is truncated"))),
+            Pages::File(file) => {
+                use std::io::{Read, Seek, SeekFrom};
+                let mut file = file.borrow_mut();
+                let mut page = vec![0u8; self.page_size];
+                file.seek(SeekFrom::Start(start))
+                    .and_then(|_| file.read_exact(&mut page))
+                    .map_err(|e| SqliteError(format!("page {n} could not be read: {e}")))?;
+                Ok(std::borrow::Cow::Owned(page))
+            }
+        }
     }
 
     /// The root page and `CREATE TABLE` statement of the table named `name`, or `None` if the schema
@@ -643,5 +680,72 @@ mod tests {
     fn a_reserved_serial_type_is_refused() {
         assert!(read_column(&[0u8; 8], 0, 10).is_err());
         assert!(read_column(&[0u8; 8], 0, 11).is_err());
+    }
+
+    /// Every table of every SQLite fixture, read row by row from the file a page at a time, is
+    /// exactly what the same database yields from memory — rows, values and, where a fixture is
+    /// corrupt, the error that stops the scan.
+    #[test]
+    fn a_database_read_page_by_page_from_its_file_scans_exactly_as_it_does_in_memory() {
+        type Scan = Result<Vec<(String, i64, Vec<Value>)>, String>;
+        fn scan_all(db: &SqliteDb<'_>) -> Scan {
+            let mut roots = Vec::new();
+            db.scan_table(SCHEMA_ROOT_PAGE, &mut |_, cols| {
+                if let (Some(name), Some(root)) = (
+                    cols.get(1).and_then(Value::as_text),
+                    cols.get(3).and_then(Value::as_int),
+                ) {
+                    if cols.first().and_then(Value::as_text) == Some("table") && root > 0 {
+                        roots.push((name.to_string(), root as u32));
+                    }
+                }
+                Ok(())
+            })
+            .map_err(|e| e.to_string())?;
+            let mut rows = Vec::new();
+            for (name, root) in roots {
+                db.scan_table(root, &mut |rowid, cols| {
+                    rows.push((name.clone(), rowid, cols.to_vec()));
+                    Ok(())
+                })
+                .map_err(|e| e.to_string())?;
+            }
+            Ok(rows)
+        }
+
+        let mut dirs = vec![std::path::PathBuf::from(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/rosbag2"
+        ))];
+        let mut compared = 0;
+        let mut overflowed = false;
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(&dir).expect("fixtures") {
+                let path = entry.expect("entry").path();
+                if path.is_dir() {
+                    dirs.push(path);
+                    continue;
+                }
+                if path.extension().and_then(|e| e.to_str()) != Some("db3") {
+                    continue;
+                }
+                let bytes = std::fs::read(&path).expect("read");
+                let in_memory = SqliteDb::open(&bytes).map_err(|e| e.to_string());
+                let from_file = SqliteDb::open_file(std::fs::File::open(&path).expect("open"))
+                    .map_err(|e| e.to_string());
+                let (in_memory, from_file) = match (in_memory, from_file) {
+                    (Ok(a), Ok(b)) => (scan_all(&a), scan_all(&b)),
+                    (a, b) => (
+                        a.map(|_| Vec::new()).map_err(|e| e.to_string()),
+                        b.map(|_| Vec::new()).map_err(|e| e.to_string()),
+                    ),
+                };
+                assert_eq!(from_file, in_memory, "{}", path.display());
+                overflowed |= path.ends_with("overflow.db3") && in_memory.is_ok();
+                compared += 1;
+            }
+        }
+        assert!(compared >= 10, "{compared} fixtures");
+        assert!(overflowed, "the overflow-chain fixture was read");
     }
 }

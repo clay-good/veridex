@@ -91,7 +91,8 @@ the build plan.
       **MCAP is streamed** (2026-12-13): a `.mcap` and a rosbag2 bag's `.mcap` shards are read a
       record at a time (`adapter::mcap_stream`), so a 1.1 GB real drive checks in 74 MB rather than
       1.17 GB, with an identical hash; a ROS 1 bag is streamed a top-level record (one chunk) at a
-      time too; MF4 and SQLite shards are still read whole, and
+      time too, and a rosbag2 `.db3` a SQLite page at a time (412 MB → 26 MB); only a full MF4 read
+      and a zstd `.db3` are held whole, and
       true streaming of the CDM itself (never materializing every frame) remains a follow-up;
       a remote source that is not a readable Hub manifest is **refused** by name rather than silently ignored.
 - [x] **Gate test:** the same logical dataset as LeRobot v3 and MCAP yields equivalent CDMs

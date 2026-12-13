@@ -297,6 +297,13 @@ change. Runs end-to-end: ingest → validate → score → report → sign.
   reader that hands over one byte per call, and requires the same messages. `--max-source-bytes`
   still applies to MCAP, now as a bound on work rather than on an allocation. MF4 and SQLite rosbag2
   shards are still read whole.
+- **rosbag2 `.db3` shards are read a page at a time.** The SQLite reader takes its pages from the
+  file as the b-tree walk asks for them (`SqliteDb::open_file`) instead of from a copy of the whole
+  database. On a 412 MB rosbag2 shard, peak memory fell from 438 MB to 26 MB, with identical findings
+  and content hashes. A parity test scans every table of every `.db3` fixture both ways and requires
+  the same rows. The fixtures include an overflow chain and several corrupt files, and for those the
+  test requires the same error. Red-proved by shifting the file reader one page off. A zstd-compressed
+  shard is still unpacked whole, under the decompression budget.
 - **`--metadata-only` describes an MF4 of any size.** It used to read the whole file even though it
   reads no sample, so an MF4 over `--max-source-bytes` could not be described at all. The refusal named
   no way out, because there was none. A metadata-only run now walks the block graph by seeks. It holds
