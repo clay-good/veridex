@@ -960,8 +960,8 @@ not materialized: a run that emitted them would answer the timing questions whil
 said it had read nothing.
 
 Nothing is read whole into memory. Every sample is an independently addressed file, so a frame's
-content fingerprint is streamed through a fixed buffer — unlike a full MF4 read, whose block
-offsets point anywhere in the file and which holds the file whole.
+content fingerprint is streamed through a fixed buffer — the same way the container readers
+hold one chunk, page or data group at a time rather than the file.
 
 ## Reading a dataset you have not downloaded
 

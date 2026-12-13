@@ -151,8 +151,8 @@ fn an_mf4_past_the_ceiling_is_refused_in_full_and_described_from_its_block_heade
     let path = dir.path().join("measurement.mf4");
     veridex_demo::mf4::write(&path, "uncompressed").unwrap();
 
-    // A full read holds the file whole, so it is refused before the parse, and pointed at the run
-    // that is not.
+    // A full read takes on the file's samples, so it is refused before the parse, and pointed at
+    // the run that takes on none.
     let err = ingest(&path, &capped(1)).expect_err("a full read over the ceiling is refused");
     assert!(
         matches!(err, IngestError::SourceTooLarge { format_id, .. } if format_id == "mf4"),
@@ -163,8 +163,8 @@ fn an_mf4_past_the_ceiling_is_refused_in_full_and_described_from_its_block_heade
         "the refusal names the way out: {err}"
     );
 
-    // A metadata-only run reads only the block headers, so the ceiling on holding the file does not
-    // stand in its way.
+    // A metadata-only run reads only the block headers, so the ceiling on the work does not stand in
+    // its way.
     ingest(
         &path,
         &IngestOptions {

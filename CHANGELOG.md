@@ -297,6 +297,14 @@ change. Runs end-to-end: ingest → validate → score → report → sign.
   reader that hands over one byte per call, and requires the same messages. `--max-source-bytes`
   still applies to MCAP, now as a bound on work rather than on an allocation. MF4 and SQLite rosbag2
   shards are still read whole.
+- **A full MF4 read holds one data group at a time, not the file.** The read starts from the
+  metadata-only block image and fetches each group's sample blocks (`##DT`, `##DZ`, `##DL`, `##HL`)
+  from the file when it decodes that group, dropping them afterward. On a 410 MB measurement with ten
+  data groups, peak memory fell from 459 MB to 90 MB, with identical findings and content hashes. A
+  single-group file still holds that group's samples. No reader now holds a source file whole except
+  a zstd `.db3`, so `read_source_whole` is gone. A parity test decodes every demo measurement from
+  both images and requires the same result. Red-proved by leaving `##DZ` out of the fetched blocks,
+  which also fails six integration tests.
 - **rosbag2 `.db3` shards are read a page at a time.** The SQLite reader takes its pages from the
   file as the b-tree walk asks for them (`SqliteDb::open_file`) instead of from a copy of the whole
   database. On a 412 MB rosbag2 shard, peak memory fell from 438 MB to 26 MB, with identical findings

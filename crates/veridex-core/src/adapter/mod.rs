@@ -183,23 +183,17 @@ pub const DEFAULT_MAX_DECOMPRESSION_RATIO: u64 = 100;
 
 /// The default ceiling on the size of one source file an ingest takes on.
 ///
-/// ASAM MF4 is a **random-access** container: its block graph is a web of file offsets, so a full
-/// read holds the file whole, by design, while a metadata-only one holds only its metadata blocks
-/// (`mdf4::Image`). Everything else is streamed — MCAP and ROS 1 bags a record at a time
+/// No reader holds a source file whole. MCAP and ROS 1 bags are streamed a record at a time
 /// (`mcap_stream`, `rosbag1::Walk::top_records`), a rosbag2 `.db3` a SQLite page at a time
-/// (`sqlite::SqliteDb::open_file`) — so for them this ceiling bounds the work an ingest takes on
-/// rather than an allocation; a zstd-compressed `.db3` is unpacked whole, under the decompression
-/// budget. Whole means the allocation is the
-/// file's size, and a file far larger than the machine's memory does not fail with a verdict, it
-/// fails with the process: Rust aborts on a failed allocation, and the OOM killer does not wait for
-/// that. Either way the run dies with no report, no exit code anyone can act on, and no clue that
-/// the size was the problem.
+/// (`sqlite::SqliteDb::open_file`), and an ASAM MF4 holds its metadata blocks plus one data group's
+/// samples at a time (`mdf4::Image`). So this ceiling bounds the work an ingest takes on rather
+/// than an allocation; the one exception is a zstd-compressed `.db3`, which is unpacked whole, under
+/// the decompression budget.
 ///
-/// So a file past this ceiling is refused *before* the read, by name, pointing at `--metadata-only`
-/// — which every format read this way supports, and which answers from headers alone at any size.
-/// Set well above real single-file recordings (a 30-minute ten-sensor MCAP is a few gigabytes) and
-/// far below what kills a workstation. It is a fixed number, not a fraction of free memory, because
-/// a verdict that depends on what else the machine was doing is not reproducible.
+/// A file past this ceiling is refused *before* the read, by name, pointing at `--metadata-only` —
+/// which answers from headers alone at any size. Set well above real single-file recordings (a
+/// 30-minute ten-sensor MCAP is a few gigabytes). It is a fixed number, not a fraction of free
+/// memory, because a verdict that depends on what else the machine was doing is not reproducible.
 pub const DEFAULT_MAX_SOURCE_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 
 /// The floor under a decompression budget, so a small file still gets a workable allowance.
@@ -275,33 +269,12 @@ impl Default for IngestOptions {
     }
 }
 
-/// Read one source file whole, refusing before the allocation one this ingest cannot hold.
-///
-/// The refusal is on `stat`, not on the read: a ceiling checked after the bytes are resident bounds
-/// nothing. See [`DEFAULT_MAX_SOURCE_BYTES`] for why these formats are read whole at all.
-pub(crate) fn read_source_whole(
-    path: &Path,
-    format_id: &'static str,
-    options: &IngestOptions,
-    hint: &'static str,
-) -> Result<Vec<u8>, IngestError> {
-    let size = std::fs::metadata(path)
-        .map_err(|e| IngestError::Io(e.to_string()))?
-        .len();
-    check_source_size(size, format_id, options, hint)?;
-    std::fs::read(path).map_err(|e| IngestError::Io(e.to_string()))
-}
-
-/// Refuse a source larger than this ingest will hold in memory at once.
-///
-/// Separate from [`read_source_whole`] for the reader that does its own reading — a rosbag2 shard is
-/// decompressed under the decompression budget as it arrives — but must still be refused on size
-/// first.
+/// Refuse a source larger than this ingest takes on, on `stat`, before anything is read.
 ///
 /// `size` is what the caller measures, which for a compressed shard is its size **on disk**: a
 /// `.db3.zstd` holds more than that once unpacked. That expansion is the decompression budget's to
 /// bound (it is charged during the read, against a multiple of this same size), and this ceiling's
-/// job is the allocation the caller is about to make from the file it can see.
+/// job is the file the caller can see.
 pub(crate) fn check_source_size(
     size: u64,
     format_id: &'static str,
