@@ -208,6 +208,10 @@ pub struct RunConfig {
     pub severity_overrides: BTreeMap<String, Severity>,
     /// Numeric tolerances for the checks that take one. The engine builds its checks with these.
     pub tolerances: Tolerances,
+    /// Each named stream's declared constant start/end latency, in nanoseconds (positive = runs
+    /// later). Subtracted by `TEMPORAL.START_OFFSET`/`END_OFFSET`; disclosed as `SCOPE.NARROWED`.
+    /// See [`crate::config::CheckConfig::stream_offsets_ms`].
+    pub stream_offsets_ns: BTreeMap<String, i64>,
 }
 
 /// The effective configuration, snapshotted into the verdict so a run is reproducible from it.
@@ -225,6 +229,12 @@ pub struct EffectiveConfig {
     pub severity_overrides: BTreeMap<String, Severity>,
     /// The numeric tolerances the checks ran with.
     pub tolerances: Tolerances,
+    /// The declared per-stream latencies the offset checks subtracted, in nanoseconds.
+    ///
+    /// Skipped when empty, so every existing verdict, result hash and certificate is unchanged; a
+    /// run that declares one hashes differently from the same run without it.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub stream_offsets_ns: BTreeMap<String, i64>,
 }
 
 impl From<&RunConfig> for EffectiveConfig {
@@ -237,6 +247,7 @@ impl From<&RunConfig> for EffectiveConfig {
             // Sanitize so the serialized snapshot is always finite and the certificate round-trips,
             // even if a direct library caller built the config with a non-finite tolerance.
             tolerances: c.tolerances.finite_or_default(),
+            stream_offsets_ns: c.stream_offsets_ns.clone(),
         }
     }
 }
@@ -1355,7 +1366,11 @@ fn scope_finding(
     overridden: usize,
 ) -> Option<Finding> {
     let loosened = crate::report::loosened_tolerances(&config.tolerances);
-    if executed == registered && overridden == 0 && loosened.is_empty() {
+    if executed == registered
+        && overridden == 0
+        && loosened.is_empty()
+        && config.stream_offsets_ns.is_empty()
+    {
         return None;
     }
 
@@ -1394,6 +1409,16 @@ fn scope_finding(
     }
     if !loosened.is_empty() {
         clauses.push(format!("thresholds loosened: {}", loosened.join(", ")));
+    }
+    // A declared latency is a loosening aimed at one stream: the offset checks stop reporting
+    // that much of it, on the operator's word.
+    if !config.stream_offsets_ns.is_empty() {
+        let declared: Vec<String> = config
+            .stream_offsets_ns
+            .iter()
+            .map(|(stream, ns)| format!("{stream} = {} ms", *ns as f64 / 1e6))
+            .collect();
+        clauses.push(format!("stream offsets declared: {}", declared.join(", ")));
     }
 
     Some(

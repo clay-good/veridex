@@ -752,13 +752,40 @@ pub struct StartOffset {
     /// Maximum tolerated difference between the earliest and latest stream start on one clock, in
     /// nanoseconds.
     pub tolerance_ns: i64,
+    /// Each named stream's declared constant latency (`[stream_offsets_ms]`), subtracted from its
+    /// start before comparing.
+    pub declared_ns: BTreeMap<String, i64>,
 }
 
 impl Default for StartOffset {
     fn default() -> Self {
         StartOffset {
             tolerance_ns: 50_000_000, // 50 ms
+            declared_ns: BTreeMap::new(),
         }
+    }
+}
+
+/// A stream's edge timestamp with its declared latency taken off, so a camera triggered a known
+/// 80 ms after the LiDAR compares as if it had not been.
+fn net_of_declared(declared: &BTreeMap<String, i64>, stream: &str, ts: i64) -> i64 {
+    ts.saturating_sub(declared.get(stream).copied().unwrap_or(0))
+}
+
+/// The clause a finding carries when either of its two streams had a declared latency subtracted,
+/// so the reported offset is never read as a raw measurement. Empty when neither did.
+fn declared_clause(declared: &BTreeMap<String, i64>, a: &str, b: &str) -> String {
+    let named: Vec<String> = [a, b]
+        .iter()
+        .filter_map(|s| {
+            declared
+                .get(*s)
+                .map(|ns| format!("`{s}` {:.1} ms", *ns as f64 / 1e6))
+        })
+        .collect();
+    match named.is_empty() {
+        true => String::new(),
+        false => format!(", net of the declared offset ({})", named.join(", ")),
     }
 }
 
@@ -794,7 +821,7 @@ impl Check for StartOffset {
                 if let Some((lo, _hi)) = span_bounds(s) {
                     by_clock.entry(s.clock_id.as_str()).or_default().push((
                         s.name.as_str(),
-                        lo,
+                        net_of_declared(&self.declared_ns, &s.name, lo),
                         sampling_period_ns(s),
                     ));
                 }
@@ -827,9 +854,10 @@ impl Check for StartOffset {
                             "TEMPORAL.START_OFFSET",
                             format!(
                                 "episode {}: on clock `{clock}`, stream `{late_name}` starts \
-                                 {:.1} ms after `{early_name}`",
+                                 {:.1} ms after `{early_name}`{}",
                                 ep.index,
                                 offset as f64 / 1e6,
+                                declared_clause(&self.declared_ns, late_name, early_name),
                             ),
                         )
                         .with_risk(
@@ -861,12 +889,15 @@ pub struct EndOffset {
     /// Maximum tolerated difference between the earliest and latest stream end on one clock, in
     /// nanoseconds.
     pub tolerance_ns: i64,
+    /// Each named stream's declared constant latency, subtracted from its end before comparing.
+    pub declared_ns: BTreeMap<String, i64>,
 }
 
 impl Default for EndOffset {
     fn default() -> Self {
         EndOffset {
             tolerance_ns: 50_000_000, // 50 ms
+            declared_ns: BTreeMap::new(),
         }
     }
 }
@@ -903,7 +934,7 @@ impl Check for EndOffset {
                 if let Some((_lo, hi)) = span_bounds(s) {
                     by_clock.entry(s.clock_id.as_str()).or_default().push((
                         s.name.as_str(),
-                        hi,
+                        net_of_declared(&self.declared_ns, &s.name, hi),
                         sampling_period_ns(s),
                     ));
                 }
@@ -932,9 +963,10 @@ impl Check for EndOffset {
                             "TEMPORAL.END_OFFSET",
                             format!(
                                 "episode {}: on clock `{clock}`, stream `{early_name}` ends \
-                                 {:.1} ms before `{late_name}`",
+                                 {:.1} ms before `{late_name}`{}",
                                 ep.index,
                                 offset as f64 / 1e6,
+                                declared_clause(&self.declared_ns, early_name, late_name),
                             ),
                         )
                         .with_risk(

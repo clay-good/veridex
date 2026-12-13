@@ -3116,6 +3116,155 @@ fn a_constant_sensor_latency_is_a_start_and_end_offset_not_a_sync_spread() {
     assert_eq!(ends[0].code, "TEMPORAL.END_OFFSET");
 }
 
+/// The rig in [`a_constant_sensor_latency_is_a_start_and_end_offset_not_a_sync_spread`], with the
+/// LiDAR shifted by `actual_ns`.
+fn rig_with_late_lidar(actual_ns: i64) -> veridex_core::cdm::Dataset {
+    dataset(vec![episode(
+        0,
+        vec![
+            rig_stream("gnss", Modality::Gnss, 1_000_000_000),
+            rig_stream("imu", Modality::Imu, 1_000_000_000),
+            rig_stream_shifted("lidar", Modality::PointCloud, 1_000_000_000, actual_ns),
+        ],
+    )])
+}
+
+fn declared(stream: &str, ms: i64) -> std::collections::BTreeMap<String, i64> {
+    [(stream.to_string(), ms * 1_000_000)].into_iter().collect()
+}
+
+#[test]
+fn a_declared_sensor_latency_is_netted_out_and_nothing_else_is() {
+    // The follow-up the constant-latency test names: an operator who knows the LiDAR is triggered
+    // 200 ms late can say so, and the edge checks stop reporting that 200 ms — and only that.
+    let start = |d: &veridex_core::cdm::Dataset, table| {
+        temporal::StartOffset {
+            declared_ns: table,
+            ..Default::default()
+        }
+        .run(d)
+    };
+    let end = |d: &veridex_core::cdm::Dataset, table| {
+        temporal::EndOffset {
+            declared_ns: table,
+            ..Default::default()
+        }
+        .run(d)
+    };
+
+    // Exactly the declared latency: both edges are clean.
+    let on_time = rig_with_late_lidar(200_000_000);
+    assert!(start(&on_time, declared("lidar", 200)).is_empty());
+    assert!(end(&on_time, declared("lidar", 200)).is_empty());
+
+    // A further 300 ms the operator did not declare is still a finding, and the message says the
+    // number is net of a claim rather than a raw measurement.
+    let drifted = rig_with_late_lidar(500_000_000);
+    let starts = start(&drifted, declared("lidar", 200));
+    assert_eq!(starts.len(), 1, "{starts:?}");
+    assert!(
+        starts[0].message.contains("300.0 ms"),
+        "{}",
+        starts[0].message
+    );
+    assert!(
+        starts[0]
+            .message
+            .contains("net of the declared offset (`lidar` 200.0 ms)"),
+        "{}",
+        starts[0].message
+    );
+    assert_eq!(end(&drifted, declared("lidar", 200)).len(), 1);
+
+    // A declaration for a stream that is not the late one hides nothing.
+    assert_eq!(start(&on_time, declared("imu", 200)).len(), 1);
+    // Nor does one naming a stream the dataset does not carry.
+    assert_eq!(start(&on_time, declared("camera", 200)).len(), 1);
+}
+
+#[test]
+fn a_declared_offset_is_a_disclosed_narrowing_bound_into_the_result() {
+    // The declaration makes a warning disappear on the operator's word, so it must be in the
+    // effective config, in the result hash, and disclosed as `SCOPE.NARROWED` — which is what makes
+    // `--min-score` and `certify` refuse it the way they refuse a loosened threshold.
+    let run = |toml: &str| {
+        let config = veridex_core::config::CheckConfig::from_toml(toml).expect("config parses");
+        veridex_core::pipeline::check_ingested(
+            veridex_core::Ingested {
+                dataset: rig_with_late_lidar(200_000_000),
+                report: veridex_core::adapter::IngestReport {
+                    format_id: "test",
+                    source_version: None,
+                    coverage: veridex_core::adapter::Coverage::Full,
+                    mapped_fields: vec![],
+                    unmapped_fields: vec![],
+                    unread_sources: vec![],
+                    omitted_fields: vec![],
+                },
+            },
+            &config.to_run_config(),
+            None,
+        )
+        .verdict
+    };
+    let plain = run("");
+    let declared_run = run("[stream_offsets_ms]\nlidar = 200\n");
+
+    let codes = |v: &veridex_core::engine::Verdict| -> Vec<String> {
+        v.findings.iter().map(|f| f.code.to_string()).collect()
+    };
+    assert!(codes(&plain).contains(&"TEMPORAL.START_OFFSET".to_string()));
+    assert!(!codes(&plain).contains(&"SCOPE.NARROWED".to_string()));
+    assert!(!codes(&declared_run).contains(&"TEMPORAL.START_OFFSET".to_string()));
+    assert!(!codes(&declared_run).contains(&"TEMPORAL.END_OFFSET".to_string()));
+
+    let scope = declared_run
+        .findings
+        .iter()
+        .find(|f| f.code == "SCOPE.NARROWED")
+        .expect("a declared offset is disclosed as a narrowing");
+    assert!(
+        scope
+            .message
+            .contains("stream offsets declared: lidar = 200 ms"),
+        "{}",
+        scope.message
+    );
+    assert!(declared_run.scope_narrowed());
+    assert_eq!(
+        declared_run.effective_config.stream_offsets_ns,
+        declared("lidar", 200)
+    );
+    assert_ne!(
+        declared_run.result_content_hash, plain.result_content_hash,
+        "a run under a declared offset is a different result and says so"
+    );
+    // And a run that declares nothing serializes no such field, so existing hashes stand.
+    assert!(!serde_json::to_string(&plain.effective_config)
+        .unwrap()
+        .contains("stream_offsets"));
+}
+
+#[test]
+fn a_declared_offset_that_is_not_a_number_of_milliseconds_is_refused() {
+    for bad in [
+        "[stream_offsets_ms]\nlidar = nan\n",
+        "[stream_offsets_ms]\nlidar = inf\n",
+        "[stream_offsets_ms]\nlidar = 1e12\n",
+        "[stream_offsets_ms]\n\"\" = 5\n",
+        "[stream_offsets_ms]\nlidar = \"200ms\"\n",
+    ] {
+        assert!(
+            veridex_core::config::CheckConfig::from_toml(bad).is_err(),
+            "must be refused: {bad}"
+        );
+    }
+    // Negative is a stream expected to run *earlier* than its peers, and is allowed.
+    assert!(
+        veridex_core::config::CheckConfig::from_toml("[stream_offsets_ms]\nlidar = -80\n").is_ok()
+    );
+}
+
 #[test]
 fn a_synced_rig_is_clean() {
     let ep = episode(

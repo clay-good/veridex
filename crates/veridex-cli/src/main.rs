@@ -1312,8 +1312,8 @@ fn cmd_check(rest: &[String]) -> ExitCode {
             // Includes `categories = []`, which runs no checks at all and scores a clean 100 on the
             // data axis, and a moved tolerance, which passes data the default would have failed.
             Some(
-                "narrowed run — checks were deselected, a severity overridden, or a threshold \
-                 loosened, so the score was earned within that selection and not over the catalog \
+                "narrowed run — checks were deselected, a severity overridden, a threshold \
+                 loosened, or a stream offset declared, so the score was earned within that selection and not over the catalog \
                  (see the SCOPE.NARROWED finding)"
                     .to_string(),
             )

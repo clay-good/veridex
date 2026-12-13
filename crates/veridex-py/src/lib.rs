@@ -426,11 +426,9 @@ fn catalog() -> PyResult<String> {
 #[pyfunction]
 fn catalog_with_packs(packs: Vec<PyRef<'_, PyCheckPack>>) -> PyResult<String> {
     let packs = core_packs(packs)?;
-    let engine = veridex_core::checks::engine_with_packs(
-        &veridex_core::engine::Tolerances::default(),
-        packs,
-    )
-    .map_err(to_py_err)?;
+    let engine =
+        veridex_core::checks::engine_with_packs(&veridex_core::RunConfig::default(), packs)
+            .map_err(to_py_err)?;
     Ok(veridex_core::render_catalog_json(&engine.catalog()))
 }
 

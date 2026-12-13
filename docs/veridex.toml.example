@@ -48,6 +48,17 @@ disabled_checks = []
 # near_duplicate_fraction = 0.80  # STRUCTURAL.NEAR_DUPLICATE_EPISODE: shared fraction of frames at which two episodes are near-duplicates (in (0.0, 1.0])
 # sensor_clock_offset_ms = 1000.0 # AUTONOMY.SENSOR_CLOCK_OFFSET: how far a rig sensor's own capture stamps may sit from the recorder's clock
 
+# A stream's known, constant start/end latency against its peers on the same clock, in milliseconds
+# (positive = the stream runs later). Use this rather than raising start_offset_ms/end_offset_ms for a
+# rig with one deliberately delayed sensor: TEMPORAL.START_OFFSET and TEMPORAL.END_OFFSET subtract
+# the declared amount from that stream only, so any further offset on it, and every offset on the
+# other streams, is still reported. It is your claim rather than a measurement, so a run that declares
+# one is disclosed as SCOPE.NARROWED, exactly as a loosened threshold is: --min-score refuses to gate
+# it and a certificate issued from it carries the narrowing. A table keyed by stream name has no
+# VERIDEX_ environment twin.
+# [stream_offsets_ms]
+# "/camera/front/image_raw" = 80
+
 # ---------------------------------------------------------------------------
 # The environment layer
 # ---------------------------------------------------------------------------

@@ -95,6 +95,17 @@ pub struct CheckConfig {
     pub min_score: Option<u8>,
     /// Per-check numeric tolerances. Unset entries use the check's default.
     pub tolerances: TolerancesConfig,
+    /// The `[stream_offsets_ms]` table: a stream's **known, constant** start/end latency against
+    /// its peers on the same clock, in milliseconds, keyed by stream name — a camera triggered 80 ms
+    /// after the LiDAR sweep, say. `TEMPORAL.START_OFFSET` and `TEMPORAL.END_OFFSET` subtract it
+    /// before comparing, so the declared latency stops being reported while any *other* offset on
+    /// that stream, or on any undeclared stream, still is. Positive means the stream runs later.
+    ///
+    /// It is the operator's claim, not a measurement, and it makes a warning disappear: a run that
+    /// declares one is disclosed as `SCOPE.NARROWED`, exactly as a loosened threshold is — so
+    /// `--min-score` refuses to gate it, a certificate issued from it carries the narrowing, and a
+    /// readiness profile judges it inapplicable.
+    pub stream_offsets_ms: BTreeMap<String, f64>,
     /// The top-level keys the file actually carried.
     ///
     /// Three settings have no "unset" value to test for: `fail_on` defaults to `error`,
@@ -131,6 +142,21 @@ impl CheckConfig {
             if n > 100 {
                 return Err(ConfigError::Parse(format!(
                     "min_score must be between 0 and 100, got {n}"
+                )));
+            }
+        }
+        for (stream, ms) in &self.stream_offsets_ms {
+            if stream.is_empty() {
+                return Err(ConfigError::Parse(
+                    "stream_offsets_ms names an empty stream".to_string(),
+                ));
+            }
+            // A day either way is far past any trigger latency and keeps the nanosecond value
+            // well inside `i64`.
+            if !ms.is_finite() || ms.abs() > 86_400_000.0 {
+                return Err(ConfigError::Parse(format!(
+                    "stream_offsets_ms.{stream} must be a finite number of milliseconds within a \
+                     day, got {ms}"
                 )));
             }
         }
@@ -178,6 +204,11 @@ impl CheckConfig {
             disabled_checks: self.disabled_checks.iter().cloned().collect(),
             severity_overrides: self.severity_overrides.clone(),
             tolerances: self.tolerances.resolve(),
+            stream_offsets_ns: self
+                .stream_offsets_ms
+                .iter()
+                .map(|(stream, ms)| (stream.clone(), (ms * 1e6).round() as i64))
+                .collect(),
         }
     }
 }

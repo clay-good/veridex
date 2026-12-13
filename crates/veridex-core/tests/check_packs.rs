@@ -229,10 +229,10 @@ fn one_id_registered_twice_is_refused() {
 /// each check came from — while the built-in catalog renders exactly as it did before packs.
 #[test]
 fn the_catalog_names_the_pack_each_check_came_from() {
-    let tolerances = veridex_core::engine::Tolerances::default();
-    let plain = veridex_core::checks::engine_with_packs(&tolerances, vec![]).unwrap();
+    let config = veridex_core::RunConfig::default();
+    let plain = veridex_core::checks::engine_with_packs(&config, vec![]).unwrap();
     let extended = veridex_core::checks::engine_with_packs(
-        &tolerances,
+        &config,
         vec![pack("mylab", "mylab/house-rule").unwrap()],
     )
     .unwrap();

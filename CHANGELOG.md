@@ -10,6 +10,18 @@ change. Runs end-to-end: ingest → validate → score → report → sign.
 
 ### Added
 
+- **A known sensor latency can be declared, per stream, instead of loosened for every stream.**
+  `[stream_offsets_ms]` in `veridex.toml` (`lidar = 200`) tells `TEMPORAL.START_OFFSET` and
+  `TEMPORAL.END_OFFSET` that one stream is triggered a constant 200 ms late. They subtract it from
+  that stream before comparing, so a further offset on it, and any offset on another stream, is still
+  reported, and the message says the number is net of the declaration. The only remedy before was
+  raising `start_offset_ms`/`end_offset_ms`, which hid a late start on every sensor. The declaration
+  is the operator's claim and it silences a warning, so it is treated like a loosened threshold:
+  disclosed as `SCOPE.NARROWED` (so `--min-score` refuses to gate it and a certificate carries the
+  narrowing), recorded in the effective config and the result hash, printed by `--print-config`, and
+  redacted under `--redact`, because its keys are stream names. A run that declares nothing is
+  unchanged, down to the result hash.
+
 - **A Python pack run can be certified, and the certificate names the pack.** `veridex.certify`
   takes `packs=[...]`, run through the same pipeline call as `check_with_packs`, and the signed
   document lists each pack in `check_packs`, as the Rust certificate always could. Before this, a lab

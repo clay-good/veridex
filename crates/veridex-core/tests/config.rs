@@ -636,3 +636,26 @@ fn a_threshold_exactly_at_the_edge_of_its_range_is_accepted_or_refused_as_docume
         );
     }
 }
+
+#[test]
+fn a_declared_stream_offset_is_printed_with_its_origin() {
+    // `--print-config` is where an operator checks what a run will apply; a declaration that
+    // silences a warning must be visible there, attributed to the file that made it.
+    let row = |file: &veridex_core::CheckConfig| {
+        settings_for(file)
+            .into_iter()
+            .find(|s| s.key == "stream_offsets_ms")
+            .expect("the table is a printed setting")
+    };
+    let none = row(&veridex_core::CheckConfig::default());
+    assert_eq!(
+        (none.value.as_str(), format!("{:?}", none.origin).as_str()),
+        ("none", "Default")
+    );
+    let declared = row(&veridex_core::CheckConfig::from_toml(
+        "[stream_offsets_ms]\n\"/cam\" = 80\nlidar = -12.5\n",
+    )
+    .expect("parses"));
+    assert_eq!(declared.value, "/cam=80, lidar=-12.5");
+    assert_eq!(format!("{:?}", declared.origin), "ConfigFile");
+}

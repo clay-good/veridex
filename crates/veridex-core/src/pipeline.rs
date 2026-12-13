@@ -153,7 +153,7 @@ pub fn check_ingested_with_packs(
     // Built with the run's tolerances so a configured threshold takes effect. The standard check
     // set has unique ids by construction (asserted by tests); a pack can still collide, and that is
     // refused here, before any check runs.
-    let engine = crate::checks::engine_with_packs(&run_config.tolerances, packs)?;
+    let engine = crate::checks::engine_with_packs(&run_config, packs)?;
     // Carry what the ingest actually covered into the verdict, so a sampled run is never readable as
     // a whole-dataset one — in the report, and under a certificate's signature.
     let coverage = match &ingested.report.coverage {

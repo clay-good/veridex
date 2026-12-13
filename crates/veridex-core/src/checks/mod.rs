@@ -13,7 +13,9 @@ pub mod temporal;
 pub mod video;
 
 use crate::check::Check;
-use crate::engine::{Engine, RegistryError, Tolerances};
+use std::collections::BTreeMap;
+
+use crate::engine::{Engine, RegistryError, RunConfig, Tolerances};
 
 /// The standard MVP checks, in a stable order, each with default tolerances.
 pub fn standard_checks() -> Vec<Box<dyn Check>> {
@@ -23,6 +25,15 @@ pub fn standard_checks() -> Vec<Box<dyn Check>> {
 /// The standard MVP checks, in a stable order, built with the given [`Tolerances`] for the checks
 /// that take one (the rest ignore it).
 pub fn standard_checks_with(t: &Tolerances) -> Vec<Box<dyn Check>> {
+    standard_checks_for(t, &BTreeMap::new())
+}
+
+/// As [`standard_checks_with`], with each stream's declared constant latency
+/// ([`RunConfig::stream_offsets_ns`]) handed to the two checks that compare absolute edges.
+pub fn standard_checks_for(
+    t: &Tolerances,
+    stream_offsets_ns: &BTreeMap<String, i64>,
+) -> Vec<Box<dyn Check>> {
     vec![
         Box::new(structural::EpisodeBoundary),
         Box::new(structural::DegenerateEpisode),
@@ -56,9 +67,11 @@ pub fn standard_checks_with(t: &Tolerances) -> Vec<Box<dyn Check>> {
         }),
         Box::new(temporal::StartOffset {
             tolerance_ns: t.start_offset_ns,
+            declared_ns: stream_offsets_ns.clone(),
         }),
         Box::new(temporal::EndOffset {
             tolerance_ns: t.end_offset_ns,
+            declared_ns: stream_offsets_ns.clone(),
         }),
         Box::new(temporal::RateConsistency),
         Box::new(temporal::EpisodeDuration {
@@ -132,17 +145,21 @@ pub fn default_engine_with(t: &Tolerances) -> Result<Engine, RegistryError> {
     Ok(default_builder_with(t)?.build())
 }
 
-/// The standard catalog at the given [`Tolerances`] with `packs` registered beside it.
+/// The standard catalog as a run under `config` builds it — its tolerances and its declared stream
+/// offsets — with `packs` registered beside it.
 ///
 /// The one place a run and a catalog listing assemble a pack-extended engine, so the checks
 /// `veridex.catalog_with_packs` lists are the checks `veridex.check_with_packs` runs. Packs that
 /// collide — two claiming one namespace, or one id registered twice — are refused by name here
 /// rather than at some later point in a run.
 pub fn engine_with_packs(
-    t: &Tolerances,
+    config: &RunConfig,
     packs: Vec<crate::engine::CheckPack>,
 ) -> Result<Engine, RegistryError> {
-    let mut builder = default_builder_with(t)?;
+    let mut builder = Engine::builder();
+    for check in standard_checks_for(&config.tolerances, &config.stream_offsets_ns) {
+        builder = builder.register(check)?;
+    }
     for pack in packs {
         builder = builder.register_pack(pack)?;
     }

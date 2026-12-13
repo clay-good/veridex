@@ -210,6 +210,7 @@ fn a_start_offset_exactly_at_the_allowance_is_not_reported() {
     let period = (1e9 / rate) as i64;
     let check = temporal::StartOffset {
         tolerance_ns: 50_000_000,
+        ..Default::default()
     };
     let allowance = 50_000_000 + period;
     let at = offset_pair(rate, allowance, false);
@@ -230,6 +231,7 @@ fn an_end_offset_exactly_at_the_allowance_is_not_reported() {
     let period = (1e9 / rate) as i64;
     let check = temporal::EndOffset {
         tolerance_ns: 50_000_000,
+        ..Default::default()
     };
     let allowance = 50_000_000 + period;
     let at = offset_pair(rate, allowance, true);

@@ -285,6 +285,13 @@ impl Redactor {
     /// Only the `info` count moves, by the one finding that says the document was redacted.
     pub fn redact_verdict(&mut self, verdict: &Verdict) -> Verdict {
         let mut out = verdict.clone();
+        // The declared latency table is keyed by stream name, and travels in the effective config
+        // beside the findings — so it is redacted with the same placeholders they use.
+        out.effective_config.stream_offsets_ns =
+            std::mem::take(&mut out.effective_config.stream_offsets_ns)
+                .into_iter()
+                .map(|(stream, ns)| (self.redact_text(&stream), ns))
+                .collect();
         for finding in &mut out.findings {
             finding.message = self.redact_text(&finding.message);
             finding.location = self.redact_location(&finding.location);

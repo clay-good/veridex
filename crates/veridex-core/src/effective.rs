@@ -174,6 +174,25 @@ pub fn settings(inputs: &Inputs<'_>) -> Vec<Setting> {
             file.keys_present.contains("severity_overrides"),
         ),
     );
+    // A table of the operator's own claims, so it has no environment form: a stream name is not a
+    // shape an environment variable's name can carry.
+    selection(
+        &mut out,
+        "stream_offsets_ms",
+        if file.stream_offsets_ms.is_empty() {
+            "none".to_string()
+        } else {
+            file.stream_offsets_ms
+                .iter()
+                .map(|(stream, ms)| format!("{stream}={}", trim(*ms)))
+                .collect::<Vec<_>>()
+                .join(", ")
+        },
+        layer(
+            "stream_offsets_ms",
+            file.keys_present.contains("stream_offsets_ms"),
+        ),
+    );
 
     // The exit threshold and the score gate: a flag beats the file, which beats the default.
     out.push(Setting {

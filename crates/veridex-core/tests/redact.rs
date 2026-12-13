@@ -513,3 +513,37 @@ fn an_identifier_exactly_at_the_floor_is_redacted_and_one_shorter_is_not() {
         );
     }
 }
+
+#[test]
+fn a_declared_stream_offset_does_not_carry_the_stream_name_out() {
+    // `[stream_offsets_ms]` is keyed by stream name and lands in the verdict's effective config, not
+    // in a finding — so redacting the findings alone left the name in the shared report.
+    let mut verdict = verdict_with(finding_quoting_everything());
+    verdict.effective_config.stream_offsets_ns = [(
+        "observation.images.warehouse_aisle_7".to_string(),
+        80_000_000,
+    )]
+    .into_iter()
+    .collect();
+    let redacted = Redactor::for_dataset(&sensitive_dataset()).redact_verdict(&verdict);
+    let json = serde_json::to_string(&redacted).unwrap();
+    assert!(!json.contains("warehouse_aisle_7"), "{json}");
+    // The measured quantity is kept, under the same placeholder the findings use.
+    let (name, ns) = redacted
+        .effective_config
+        .stream_offsets_ns
+        .iter()
+        .next()
+        .expect("the declaration survives, renamed");
+    assert_eq!(*ns, 80_000_000);
+    let finding = redacted
+        .findings
+        .iter()
+        .find(|f| f.code == "TEMPORAL.CLOCK_SKEW")
+        .unwrap();
+    assert!(
+        finding.message.contains(name.as_str()),
+        "{name} / {}",
+        finding.message
+    );
+}
