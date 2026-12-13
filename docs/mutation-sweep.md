@@ -85,7 +85,29 @@ them were rules worth pinning:
 The other two are cost ceilings (`registry.rs`'s 1 MiB record ceiling and the image-header prefix),
 where the exact boundary is not a promise and what is tested is that exceeding it is refused.
 
+The December 2026 stretch (declared stream offsets, pack namespaces, the sequence check's silence
+classification) added five comparisons. Two were rules worth pinning, and both had survived:
+
+| Site | The rule | Pinned by |
+| --- | --- | --- |
+| `autonomy.rs` `*d as f64 > Self::SILENCE_PERIODS * median` | A silence is what `TEMPORAL.GAP` reports, which is strictly over three periods, so an exact-3x interval is no silence | `checks::a_silence_is_exactly_what_the_gap_check_reports_and_no_more` |
+| `autonomy.rs` `**d as f64 <= Self::SILENCE_PERIODS * median` | An exact-3x interval still belongs to the cadence whose regularity is judged | the same test |
+
+The first flip was masked by the second: the two filters overlap at exactly 3x, so only a stream
+with a real silence *and* sparse exact-3x intervals tells them apart (the flip counts each one as
+another silence). The other three are not promises. `coefficient_of_variation(&rest) <=
+MAX_INTERVAL_CV` matches the outer gate's own boundary at a float CV nothing aims for;
+`coefficient_of_variation`'s `mean <= 0.0` is unreachable with a non-empty `rest`, because intervals
+are filtered to positive before it; and `stream_offsets_ms`'s one-day ceiling is a sanity bound whose
+refusal above it is what is tested.
+
 ## Two things the harness gets wrong if you let it
+
+**A mutant that does not compile is not a survivor.** `x as f64 <= y` flipped to `x as f64 < y`
+does not parse (`f64 <` opens generic arguments), and a harness that greps test output for
+`FAILED` reads the compile error as a clean run. That happened in the December 2026 stretch and
+reported a killed mutant as a survivor. Build first, judge the test run by its exit code, and write
+the flip with the cast parenthesized.
 
 **Three answers, and the third is the common one.** Of the survivors looked at by hand here, the
 provably-equivalent class was the largest, and in every case the argument came from somewhere other

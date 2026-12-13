@@ -2987,6 +2987,75 @@ fn a_sensor_silent_mid_run_is_a_gap_even_when_every_rig_check_passes() {
 }
 
 #[test]
+fn a_silence_is_exactly_what_the_gap_check_reports_and_no_more() {
+    // The abstention names a sensor's silences and says `TEMPORAL.GAP` reports each one. GAP fires
+    // on an interval *strictly* over three cadence periods, so an interval of exactly three is not a
+    // silence — and it is still part of the cadence the regularity test judges. Both halves of that
+    // partition are pinned here, because each comparison survived being flipped.
+    const STEP_NS: i64 = 10_000_000;
+    // Every tenth interval exactly three periods: CV 0.5, over the 0.40 gate, with nothing past 3x.
+    let mut stutter = vec![0i64];
+    for i in 1..=1_000 {
+        let step = if i % 10 == 0 { 3 * STEP_NS } else { STEP_NS };
+        stutter.push(stutter[stutter.len() - 1] + step);
+    }
+    // The same stutter, plus one real 0.41 s silence.
+    let mut stutter_and_silence = stutter.clone();
+    for t in stutter_and_silence.iter_mut().skip(500) {
+        *t += 400_000_000;
+    }
+    // A steady cadence with one real silence and a few exact-3x intervals: the silence is counted,
+    // the 3x intervals are not, and they are too sparse to make the rest irregular.
+    let mut sparse_and_silence = vec![0i64];
+    for i in 1..=1_000 {
+        let step = if i % 100 == 0 { 3 * STEP_NS } else { STEP_NS };
+        sparse_and_silence.push(sparse_and_silence[sparse_and_silence.len() - 1] + step);
+    }
+    for t in sparse_and_silence.iter_mut().skip(500) {
+        *t += 400_000_000;
+    }
+    let sensor = |name: &str, ts: &[i64]| {
+        let mut s = stream(name, "rig", None, ts);
+        s.modality = Modality::PointCloud;
+        s
+    };
+    let span = *stutter_and_silence.last().unwrap();
+    let d = dataset(vec![episode(
+        0,
+        vec![
+            sensor("stutter", &stutter),
+            sensor("stutter_and_silence", &stutter_and_silence),
+            sensor("sparse_and_silence", &sparse_and_silence),
+            rig_stream("gnss", Modality::Gnss, span),
+            rig_stream("imu", Modality::Imu, span),
+        ],
+    )]);
+    let f = autonomy::SequenceComplete::default().run(&d);
+    let abstention = f
+        .iter()
+        .find(|f| f.code == "AUTONOMY.SEQUENCE_UNMEASURED")
+        .expect("both stuttering sensors are abstained on");
+    // Neither is a steady cadence with silences: the stutter is the cadence's own irregularity, and
+    // an exact-3x interval is no gap.
+    assert!(
+        abstention.message.contains(
+            "regular enough to imply how many frames were due, so nothing here says \
+                       whether they dropped any (stutter, stutter_and_silence)"
+        ),
+        "{}",
+        abstention.message
+    );
+    // One silence, not one per exact-3x interval.
+    assert!(
+        abstention
+            .message
+            .contains("(sparse_and_silence: 1 silence(s), longest 430.0 ms)"),
+        "{}",
+        abstention.message
+    );
+}
+
+#[test]
 fn a_rig_with_a_drifting_sensor_is_flagged_once() {
     // Three AV-native rig sensors: LiDAR and GNSS span 1.0 s, the IMU only 0.7 s (0.3 s drift).
     let ep = episode(

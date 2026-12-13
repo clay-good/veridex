@@ -10,6 +10,15 @@ change. Runs end-to-end: ingest → validate → score → report → sign.
 
 ### Added
 
+- **The mutation sweep run over this stretch's own new comparisons.** Five were added (declared
+  stream offsets, the sequence check's silence classification). All five survived at first. Two
+  were rules worth pinning, both about where a silence starts: it is what `TEMPORAL.GAP` reports,
+  strictly over three periods, so an interval of exactly three is no silence and still belongs to the
+  cadence being judged. The other three are argued in
+  [docs/mutation-sweep.md](docs/mutation-sweep.md), which also records a harness trap this sweep
+  hit: a flipped `as f64 <` does not compile, and a harness that greps for `FAILED` reports that as a
+  survivor.
+
 - **A sensor that stops mid-run is no longer called irregular.** Building the defect the per-tick
   alignment follow-up was set aside for (a LiDAR silent for 0.4 s of a 10 s drive, start, end and
   span intact) confirmed `TEMPORAL.GAP` reports it. It also showed `AUTONOMY.SEQUENCE_UNMEASURED`
