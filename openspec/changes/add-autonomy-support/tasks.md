@@ -170,8 +170,10 @@ No code until this change is approved; this is the build plan.
       was empty, so one configured driver satisfied a six-camera rig.
 - [~] `AUTONOMY.EGO_POSE_CONTINUITY` — implemented: flags an ego trajectory step whose implied speed
       (distance/elapsed) exceeds a plausible max (default 100 m/s), reading the CDR-decoded
-      `Episode.ego_poses`. Runs end-to-end on a teleporting Odometry MCAP + unit tests. GNSS/IMU/odometry
-      cross-agreement and GNSS geospatial sanity remain follow-ups (need those sources decoded/fused).
+      `Episode.ego_poses`. Runs end-to-end on a teleporting Odometry MCAP + unit tests. GNSS/odometry
+      agreement is now built (2026-12-13) as `autonomy.gnss-odometry-agreement`, from per-window
+      travel summaries that never store a coordinate (the privacy choice made for it). IMU
+      cross-agreement remains a follow-up: it needs integration, not a distance comparison.
 - [~] `AUTONOMY.SEQUENCE_COMPLETE` — per-tick sensor completeness + frame-drop tolerance. Implemented
       as an aggregate frame-drop check: per rig sensor, observed frame count vs the count its median
       inter-frame cadence implies over its active span, flagged beyond `max_drop_fraction` (default

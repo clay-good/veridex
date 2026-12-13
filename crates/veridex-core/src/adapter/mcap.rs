@@ -136,6 +136,7 @@ struct StreamBuilder {
     /// What this topic's satellite receiver said about its own fix, message by message. Empty for
     /// every topic that carries no `NavSatFix`.
     fix_availability: super::cdr::FixAvailabilityAccum,
+    gnss_travel: super::cdr::GnssTravelAccum,
     /// The coordinate frame this topic's messages declare, from the first message whose body starts
     /// with a `std_msgs/Header`. First one wins: a topic that changes frame mid-recording is a rig
     /// fault, but recording the last one seen would hide it behind whichever message came last.
@@ -612,6 +613,7 @@ impl Adapter for McapAdapter {
                     header_stamps: Default::default(),
                     sequence: Default::default(),
                     fix_availability: Default::default(),
+                    gnss_travel: Default::default(),
                     modality: infer_modality(schema_name, &topic),
                     frames: Vec::new(),
                     // rosbag2's MCAP writer carries each publisher's QoS on the channel, so a bag
@@ -676,6 +678,7 @@ impl Adapter for McapAdapter {
                     image_dims: &mut builder.image_dims,
                     byte_order: &mut builder.byte_order,
                     fix_availability: &mut builder.fix_availability,
+                    gnss_travel: &mut builder.gnss_travel,
                     values: &mut builder.values,
                     ego_poses: &mut ego_poses,
                     ego_frame: &mut ego_frame,
@@ -740,6 +743,7 @@ impl Adapter for McapAdapter {
                     observed_header_stamps: b.header_stamps.finish(),
                     observed_sequence: b.sequence.finish(),
                     observed_fix_availability: b.fix_availability.finish(),
+                    observed_gnss_travel: b.gnss_travel.finish(),
                     // The coordinate frame the sensor declares, from its message headers.
                     media: None,
                     frame_id: b.frame_id,
@@ -1130,6 +1134,7 @@ fn ingest_summary_only(path: &Path, summary: McapSummary) -> Result<Ingested, In
             observed_header_stamps: None,
             observed_sequence: None,
             observed_fix_availability: None,
+            observed_gnss_travel: None,
             media: None,
             frame_id: None,
         })

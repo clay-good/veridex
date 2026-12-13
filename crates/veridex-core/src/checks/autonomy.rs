@@ -402,6 +402,239 @@ impl Check for GnssFixAvailability {
     }
 }
 
+/// GNSS and odometry agreement: the satellite receiver and the ego trajectory are two independent
+/// accounts of how the vehicle moved, and each window where they disagree about how far it went is
+/// a window where at least one of them is wrong.
+///
+/// Every other check reads one source at a time, and each source can be self-consistent and wrong:
+/// a wheel odometry with a misconfigured wheel radius is smooth, continuous and plausible at every
+/// step, and so is a receiver replaying another drive's positions. Only comparing them catches it.
+///
+/// Compared by **displacement over the same interval**: for each of the receiver's windows (see
+/// [`crate::cdm::TravelWindow`], which carries distances and never positions), the ego trajectory's
+/// straight-line horizontal displacement between the window's first and last fix, each interpolated
+/// from the poses around it. Displacement, not path length, so a fix's metres of noise enter twice
+/// rather than once per message — a parked vehicle does not appear to drive. Frame-independent: a
+/// distance is the same in `odom` as on the ground, so no transform between the two is needed.
+pub struct GnssOdometryAgreement;
+
+impl GnssOdometryAgreement {
+    /// A window shorter than this says too little about speed to compare.
+    const MIN_SPAN_NS: i64 = 1_000_000_000;
+    /// The odometry must bracket each end of a window within this, or it is not interpolated.
+    const MAX_BRACKET_NS: i64 = 1_000_000_000;
+    /// Disagreement below this is inside two consumer-grade fixes' combined noise.
+    const MIN_DISAGREE_M: f64 = 5.0;
+    /// …and below this share of the larger distance is inside an ordinary odometry scale error.
+    const MIN_DISAGREE_FRACTION: f64 = 0.25;
+}
+
+/// The ego trajectory as finite `(ts, x, y)` samples in time order.
+fn ego_track(poses: &[crate::cdm::EgoPose]) -> Vec<(i64, f64, f64)> {
+    let mut track: Vec<(i64, f64, f64)> = poses
+        .iter()
+        .map(|p| (p.ts, p.pose.translation[0], p.pose.translation[1]))
+        .filter(|(_, x, y)| x.is_finite() && y.is_finite())
+        .collect();
+    track.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then(a.1.total_cmp(&b.1))
+            .then(a.2.total_cmp(&b.2))
+    });
+    track
+}
+
+/// The trajectory's horizontal position at `ts`, linearly interpolated between the poses either
+/// side of it — `None` unless both exist within [`GnssOdometryAgreement::MAX_BRACKET_NS`].
+fn ego_position_at(track: &[(i64, f64, f64)], ts: i64) -> Option<(f64, f64)> {
+    let after = track.partition_point(|p| p.0 < ts);
+    let next = track.get(after)?;
+    if next.0 == ts {
+        return Some((next.1, next.2));
+    }
+    let prev = track.get(after.checked_sub(1)?)?;
+    if next.0 - prev.0 > GnssOdometryAgreement::MAX_BRACKET_NS {
+        return None;
+    }
+    let f = (ts - prev.0) as f64 / (next.0 - prev.0) as f64;
+    Some((
+        prev.1 + f * (next.1 - prev.1),
+        prev.2 + f * (next.2 - prev.2),
+    ))
+}
+
+impl Check for GnssOdometryAgreement {
+    fn id(&self) -> &'static str {
+        "autonomy.gnss-odometry-agreement"
+    }
+    fn finding_codes(&self) -> &'static [&'static str] {
+        &[
+            "AUTONOMY.GNSS_ODOMETRY_DISAGREE",
+            "AUTONOMY.GNSS_ODOMETRY_UNCOMPARED",
+        ]
+    }
+    fn abstention_codes(&self) -> &'static [&'static str] {
+        &["AUTONOMY.GNSS_ODOMETRY_UNCOMPARED"]
+    }
+    fn title(&self) -> &'static str {
+        "GNSS and odometry agree"
+    }
+    fn category(&self) -> Category {
+        Category::Autonomy
+    }
+    fn default_severity(&self) -> Severity {
+        Severity::Warning
+    }
+    fn scope(&self) -> Scope {
+        Scope::Stream
+    }
+    fn version(&self) -> &'static str {
+        "1"
+    }
+    fn run(&self, dataset: &Dataset) -> Vec<Finding> {
+        let mut findings = Vec::new();
+        for ep in &dataset.episodes {
+            let track = ego_track(ep.ego_poses.as_deref().unwrap_or_default());
+            // (stream, why it could not be compared)
+            let mut uncompared: Vec<(&str, &str)> = Vec::new();
+            for stream in &ep.streams {
+                let Some(windows) = stream.observed_gnss_travel.as_deref() else {
+                    // A receiver with nothing to compare is not a receiver that agreed: the
+                    // criterion is judged on this check, and silence would read as a pass.
+                    if stream.modality == Modality::Gnss {
+                        uncompared
+                            .push((stream.name.as_str(), "no usable fix was decoded from it"));
+                    }
+                    continue;
+                };
+                if track.len() < 2 {
+                    uncompared.push((stream.name.as_str(), "the episode has no ego trajectory"));
+                    continue;
+                }
+                let mut compared = 0usize;
+                let mut long_enough = 0usize;
+                // (window, gnss metres, odometry metres)
+                let mut disagree: Vec<(&crate::cdm::TravelWindow, f64, f64)> = Vec::new();
+                for w in windows {
+                    if w.end_ts.saturating_sub(w.start_ts) < Self::MIN_SPAN_NS {
+                        continue;
+                    }
+                    long_enough += 1;
+                    let (Some(a), Some(b)) = (
+                        ego_position_at(&track, w.start_ts),
+                        ego_position_at(&track, w.end_ts),
+                    ) else {
+                        continue;
+                    };
+                    compared += 1;
+                    let odom = (b.0 - a.0).hypot(b.1 - a.1);
+                    let gnss = w.displacement_m;
+                    let tolerance =
+                        Self::MIN_DISAGREE_M.max(Self::MIN_DISAGREE_FRACTION * gnss.max(odom));
+                    if (gnss - odom).abs() > tolerance {
+                        disagree.push((w, gnss, odom));
+                    }
+                }
+                if compared == 0 {
+                    uncompared.push((
+                        stream.name.as_str(),
+                        if long_enough == 0 {
+                            "no stretch of fixes spans a second, too short to measure motion over"
+                        } else {
+                            "the ego trajectory does not cover both ends of any window"
+                        },
+                    ));
+                    continue;
+                }
+                let Some(&(worst, gnss, odom)) = disagree
+                    .iter()
+                    .max_by(|a, b| (a.1 - a.2).abs().total_cmp(&(b.1 - b.2).abs()))
+                else {
+                    continue;
+                };
+                let span_s = (worst.end_ts - worst.start_ts) as f64 / 1e9;
+                findings.push(
+                    Finding::new(
+                        self.id(),
+                        Category::Autonomy,
+                        Severity::Warning,
+                        Location::TimeRange {
+                            episode: ep.index,
+                            stream: stream.name.clone(),
+                            start_ts: worst.start_ts,
+                            end_ts: worst.end_ts,
+                        },
+                        "AUTONOMY.GNSS_ODOMETRY_DISAGREE",
+                        format!(
+                            "episode {}: receiver `{}` and the ego trajectory disagree on how far \
+                             the vehicle moved in {} of {} compared window(s); the worst, over \
+                             {span_s:.1} s: GNSS {gnss:.1} m ({:.1} m/s), odometry {odom:.1} m \
+                             ({:.1} m/s)",
+                            ep.index,
+                            stream.name,
+                            disagree.len(),
+                            compared,
+                            gnss / span_s,
+                            odom / span_s,
+                        ),
+                    )
+                    .with_risk(
+                        "Two independent accounts of the same motion that do not match mean at \
+                         least one is wrong, and each passes every check that reads it alone: a \
+                         mis-scaled wheel odometry is smooth and plausible at every step. A world \
+                         model trained on this pairs observations with motion that did not happen.",
+                    )
+                    .with_remedy(
+                        "Check the odometry's scale (wheel radius, encoder ticks) and the \
+                         receiver's fix quality over the flagged window, and confirm both topics \
+                         come from the same drive.",
+                    ),
+                );
+            }
+            if !uncompared.is_empty() {
+                let listed = uncompared
+                    .iter()
+                    .map(|(name, why)| format!("`{name}`: {why}"))
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                findings.push(
+                    Finding::new(
+                        self.id(),
+                        Category::Autonomy,
+                        Severity::Info,
+                        Location::Episode { episode: ep.index },
+                        "AUTONOMY.GNSS_ODOMETRY_UNCOMPARED",
+                        format!(
+                            "episode {}: {} receiver stream(s) were not compared with the ego \
+                             trajectory ({listed})",
+                            ep.index,
+                            uncompared.len()
+                        ),
+                    )
+                    .with_risk(
+                        "A passing agreement result over these receivers is the absence of a \
+                         comparison, not evidence the two sources describe the same drive.",
+                    )
+                    .with_remedy(
+                        "Record the ego odometry alongside the receiver for the whole drive, so \
+                         each window has a pose before and after it.",
+                    ),
+                );
+            }
+        }
+        findings
+    }
+
+    /// Silent under a metadata-only ingest: both sides are decoded from message bodies, so a run
+    /// that opened none has no windows and no poses, and an abstention would describe the flag.
+    fn run_in(&self, dataset: &Dataset, context: &CheckContext) -> Vec<Finding> {
+        if !context.frames_read {
+            return Vec::new();
+        }
+        self.run(dataset)
+    }
+}
+
 /// Names of `Gnss` streams for which `have` reports no decoded evidence, deduplicated across
 /// episodes and rendered as a `list_a_few` phrase with the count.
 ///

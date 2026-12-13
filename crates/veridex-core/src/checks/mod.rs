@@ -91,6 +91,7 @@ pub fn standard_checks_for(
         Box::new(autonomy::GnssFixAvailability {
             max_unfixed_fraction: t.gnss_unfixed_fraction,
         }),
+        Box::new(autonomy::GnssOdometryAgreement),
         Box::new(autonomy::CalibrationCompleteness),
         Box::new(autonomy::SensorFrameResolution),
         Box::new(autonomy::PointCloudDensity),

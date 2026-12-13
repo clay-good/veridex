@@ -249,6 +249,7 @@ impl Adapter for Rosbag1Adapter {
                 observed_header_stamps: acc.header_stamps.finish(),
                 observed_sequence: acc.sequence.finish(),
                 observed_fix_availability: acc.fix_availability.finish(),
+                observed_gnss_travel: acc.gnss_travel.finish(),
                 media: None,
                 frame_id: acc.frame_id,
             });
@@ -461,6 +462,7 @@ struct TopicAccum {
     /// header. Empty for a topic whose bodies are not header-first.
     sequence: super::mcap::SequenceAccum,
     fix_availability: super::cdr::FixAvailabilityAccum,
+    gnss_travel: super::cdr::GnssTravelAccum,
     frame_id: Option<String>,
     values: super::stats::StreamValues,
 }
@@ -634,6 +636,7 @@ impl Walk {
                 image_dims: &mut acc.image_dims,
                 byte_order: &mut acc.byte_order,
                 fix_availability: &mut acc.fix_availability,
+                gnss_travel: &mut acc.gnss_travel,
                 values: &mut acc.values,
                 ego_poses,
                 ego_frame,
@@ -1013,6 +1016,7 @@ fn ingest_metadata_only(
             observed_header_stamps: None,
             observed_sequence: None,
             observed_fix_availability: None,
+            observed_gnss_travel: None,
             media: None,
             frame_id: None,
         })

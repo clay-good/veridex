@@ -1721,6 +1721,7 @@ fn empty_stream(leaf: &Leaf) -> Stream {
         observed_header_stamps: None,
         observed_sequence: None,
         observed_fix_availability: None,
+        observed_gnss_travel: None,
         media: None,
         frame_id: None,
     }
@@ -1894,6 +1895,7 @@ fn build_episode(
             observed_header_stamps: None,
             observed_sequence: None,
             observed_fix_availability: None,
+            observed_gnss_travel: None,
             media: None,
             frame_id: None,
         });

@@ -107,6 +107,7 @@ Three rules keep that honest:
 | Calibration completeness | `autonomy.calibration-completeness` | a connected, unambiguous transform (TF) tree and camera intrinsics present, and arithmetically usable |
 | Sensor frame resolution | `autonomy.sensor-frame-resolution` | every sensor's own frame resolves through the tree to a camera |
 | GNSS plausibility | `autonomy.gnss-plausibility` | every satellite fix is a possible place, and the receiver actually had one — a drive whose fix is impossible or never acquired cannot be aligned to a map or to another drive |
+| GNSS and odometry agreement | `autonomy.gnss-odometry-agreement` | the satellite receiver and the ego odometry agree on how far the vehicle moved — compared over 10 s windows by displacement, from summaries that carry no position; two self-consistent accounts of one drive that disagree mean at least one is wrong, and each passes every check that reads it alone |
 | GNSS fix availability | `autonomy.gnss-fix-availability` | no satellite receiver reporting no fix for more than 5% of its messages — the receiver's own `STATUS_NO_FIX` is the only record of an outage, because a no-fix message still arrives on time and contributes no position, so the stream keeps its frame count, cadence and span |
 | Point-cloud density | `autonomy.point-cloud-density` | every point-cloud sensor actually recorded points — a LiDAR whose driver lost its sensor keeps publishing well-formed empty clouds at the right rate, and satisfies every criterion above |
 | Point-cloud record layout | `autonomy.point-cloud-layout` | every point cloud's record names the coordinates a consumer reads it by — a cloud spelling them `X`, `Y`, `Z`, or carrying no coordinate fields at all, holds points on the sensor's cadence and satisfies every criterion above while no loader can turn it into geometry |
@@ -152,6 +153,7 @@ Real output, over the `av-lossy-camera` rig the demo generator writes
     ✓ autonomy.sensor-frame-resolution — every sensor's own frame resolves through the tree to a camera
     ✓ autonomy.gnss-plausibility — every satellite fix is a possible place, and the receiver actually had one
     ✓ autonomy.gnss-fix-availability — no satellite receiver reporting no fix for more than 5% of its messages
+    ✓ autonomy.gnss-odometry-agreement — the satellite receiver and the ego odometry agree on how far the vehicle moved
     ✓ autonomy.point-cloud-density — every point-cloud sensor actually recorded points
     ✓ autonomy.point-cloud-layout — every point cloud's record names the coordinates a consumer reads it by
     ✓ autonomy.image-integrity — every camera actually recorded pixels, at one resolution throughout

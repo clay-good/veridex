@@ -560,6 +560,7 @@ mod tests {
                 observed_header_stamps: None,
                 observed_sequence: None,
                 observed_fix_availability: None,
+                observed_gnss_travel: None,
                 media: None,
                 frame_id: None,
                 frames,

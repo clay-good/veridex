@@ -170,6 +170,14 @@
             "message_count": 120,
             "unfixed": 84
           },
+          "observed_gnss_travel": [
+            {
+              "start_ts": 0,
+              "end_ts": 9900000000,
+              "displacement_m": 98.25,
+              "fixes": 100
+            }
+          ],
           "point_fields": null,
           "media": {
             "uri": "videos/ep0.mp4",

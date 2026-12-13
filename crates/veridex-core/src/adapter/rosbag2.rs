@@ -430,6 +430,7 @@ struct StreamBuilder {
     /// What this topic's satellite receiver said about its own fix, message by message. Empty for
     /// every topic that carries no `NavSatFix`.
     fix_availability: super::cdr::FixAvailabilityAccum,
+    gnss_travel: super::cdr::GnssTravelAccum,
     frame_id: Option<String>,
     /// Values decoded from this topic's `JointState` or `Imu` messages, with the joint set they
     /// belong to. Empty for every other topic, whose payload stays opaque.
@@ -760,6 +761,7 @@ fn read_shard(
                 header_stamps: Default::default(),
                 sequence: Default::default(),
                 fix_availability: Default::default(),
+                gnss_travel: Default::default(),
                 modality: super::mcap::infer_modality(&topic.ros_type, &topic.name),
                 ros_type: topic.ros_type.clone(),
                 frames: Vec::new(),
@@ -797,6 +799,7 @@ fn read_shard(
                 image_dims: &mut builder.image_dims,
                 byte_order: &mut builder.byte_order,
                 fix_availability: &mut builder.fix_availability,
+                gnss_travel: &mut builder.gnss_travel,
                 values: &mut builder.values,
                 ego_poses: &mut contents.ego_poses,
                 ego_frame: &mut contents.ego_frame,
@@ -887,6 +890,7 @@ fn read_mcap_shard(
                 header_stamps: Default::default(),
                 sequence: Default::default(),
                 fix_availability: Default::default(),
+                gnss_travel: Default::default(),
                 modality: super::mcap::infer_modality(&ros_type, &topic),
                 ros_type: ros_type.clone(),
                 frames: Vec::new(),
@@ -928,6 +932,7 @@ fn read_mcap_shard(
                 image_dims: &mut builder.image_dims,
                 byte_order: &mut builder.byte_order,
                 fix_availability: &mut builder.fix_availability,
+                gnss_travel: &mut builder.gnss_travel,
                 values: &mut builder.values,
                 ego_poses: &mut contents.ego_poses,
                 ego_frame: &mut contents.ego_frame,
@@ -1040,6 +1045,7 @@ fn ingest_metadata_only(
             observed_header_stamps: None,
             observed_sequence: None,
             observed_fix_availability: None,
+            observed_gnss_travel: None,
             media: None,
             frame_id: None,
         })
@@ -1490,6 +1496,7 @@ impl Adapter for Rosbag2Adapter {
                     observed_header_stamps: b.header_stamps.finish(),
                     observed_sequence: b.sequence.finish(),
                     observed_fix_availability: b.fix_availability.finish(),
+                    observed_gnss_travel: b.gnss_travel.finish(),
                     media: None,
                     frame_id: b.frame_id,
                 }

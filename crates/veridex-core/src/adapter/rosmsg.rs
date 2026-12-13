@@ -31,6 +31,8 @@ pub(crate) struct BodyTargets<'a> {
     /// and `PointCloud2` `is_bigendian` flag, which says how the bulk blob must be read.
     pub byte_order: &'a mut super::cdr::ByteOrderAccum,
     pub fix_availability: &'a mut super::cdr::FixAvailabilityAccum,
+    /// Per-window travel from the same `NavSatFix` bodies — distances, never positions.
+    pub gnss_travel: &'a mut super::cdr::GnssTravelAccum,
     pub values: &'a mut super::stats::StreamValues,
     pub ego_poses: &'a mut Vec<EgoPose>,
     /// The body frame the trajectory is of; the first message that names one settles it.
@@ -244,6 +246,7 @@ pub(crate) fn decode_body(
         match super::cdr::decode_nav_sat_fix(data, enc) {
             Some(sample) => {
                 t.fix_availability.observe(&sample);
+                t.gnss_travel.observe(ts, &sample);
                 if let super::cdr::NavSatSample::Fix(values) = sample {
                     t.values
                         .push_fixed(&values, &super::cdr::NAV_SAT_FIX_DIM_NAMES);
@@ -370,6 +373,7 @@ mod tests {
         image_dims: super::super::cdr::ImageDimAccum,
         byte_order: super::super::cdr::ByteOrderAccum,
         fix_availability: super::super::cdr::FixAvailabilityAccum,
+        gnss_travel: super::super::cdr::GnssTravelAccum,
         values: super::super::stats::StreamValues,
         ego_poses: Vec<EgoPose>,
         ego_frame: Option<String>,
@@ -388,6 +392,7 @@ mod tests {
                     image_dims: &mut self.image_dims,
                     byte_order: &mut self.byte_order,
                     fix_availability: &mut self.fix_availability,
+                    gnss_travel: &mut self.gnss_travel,
                     values: &mut self.values,
                     ego_poses: &mut self.ego_poses,
                     ego_frame: &mut self.ego_frame,

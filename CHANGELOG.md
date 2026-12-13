@@ -10,6 +10,22 @@ change. Runs end-to-end: ingest → validate → score → report → sign.
 
 ### Added
 
+- **`autonomy.gnss-odometry-agreement`: the satellite receiver and the ego odometry must agree on how
+  far the vehicle moved.** Every other check reads one source at a time, and each can be
+  self-consistent and wrong: an odometry with a misconfigured wheel radius is smooth and plausible at
+  every step. The decoder now summarizes each receiver into 10 s windows of travel
+  (`Stream::observed_gnss_travel`: the displacement between a window's first and last fix, its two
+  timestamps and its fix count, **never a coordinate**, so no report or certificate says where a drive
+  went). The check compares each window with the odometry's horizontal displacement between the same
+  two instants and flags a gap above both 5 m and a quarter of the larger distance
+  (`AUTONOMY.GNSS_ODOMETRY_DISAGREE`, warning). A receiver it could not compare (no ego trajectory, no
+  fix stretch of a second, no bracketing poses, or nothing decoded) is `AUTONOMY.GNSS_ODOMETRY_UNCOMPARED`.
+  It is the 15th `world-model-ready` criterion, so a comparison that never ran cannot certify. Displacement
+  rather than path length, so fix noise cannot make a parked car drive. Stored to the millimetre,
+  because the haversine's `sin`/`cos` are not bit-identical across platforms and the value is hashed.
+  `CANONICAL_VERSION` 23 → 24. Reached through MCAP, rosbag2 and ROS 1 bags; on the demo rig a single
+  50 m odometry jump now also reads as GNSS 10 m against odometry 60 m.
+
 - **The mutation sweep run over this stretch's own new comparisons.** Five were added (declared
   stream offsets, the sequence check's silence classification). All five survived at first. Two
   were rules worth pinning, both about where a silence starts: it is what `TEMPORAL.GAP` reports,

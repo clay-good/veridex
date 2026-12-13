@@ -52,6 +52,7 @@ fn stream(name: &str, clock: &str, rate: Option<f64>, ts: &[i64]) -> Stream {
         observed_header_stamps: None,
         observed_sequence: None,
         observed_fix_availability: None,
+        observed_gnss_travel: None,
         media: None,
         frame_id: None,
         frames: frames_at(ts),
@@ -364,6 +365,7 @@ fn stream_hashed(name: &str, clock: &str, ts: &[i64], contents: &[u8]) -> Stream
         observed_header_stamps: None,
         observed_sequence: None,
         observed_fix_availability: None,
+        observed_gnss_travel: None,
         media: None,
         frame_id: None,
         frames,
@@ -461,6 +463,7 @@ fn stream_with_content(name: &str, modality: Modality, contents: &[u8]) -> Strea
         observed_header_stamps: None,
         observed_sequence: None,
         observed_fix_availability: None,
+        observed_gnss_travel: None,
         media: None,
         frame_id: None,
         frames,
@@ -546,6 +549,7 @@ fn shaped(name: &str, dtype: Option<&str>, shape: Option<Vec<u64>>, ts: &[i64]) 
         observed_header_stamps: None,
         observed_sequence: None,
         observed_fix_availability: None,
+        observed_gnss_travel: None,
         media: None,
         frame_id: None,
         dim_names: None,
@@ -1749,7 +1753,7 @@ fn default_engine_runs_all_families_end_to_end() {
         .findings
         .iter()
         .any(|f| f.code == "TEMPORAL.CLOCK_SKEW"));
-    assert_eq!(verdict.executed_checks.len(), 54);
+    assert_eq!(verdict.executed_checks.len(), 55);
 }
 
 #[test]
@@ -4177,6 +4181,7 @@ fn a_bus_only_measurement_is_not_treated_as_a_sensor_rig() {
                 observed_header_stamps: None,
                 observed_sequence: None,
                 observed_fix_availability: None,
+                observed_gnss_travel: None,
                 media: None,
                 frame_id: None,
             })
@@ -4267,6 +4272,7 @@ fn one_shared_timeline_reports_once_and_an_event_driven_signal_is_not_called_inc
         observed_header_stamps: None,
         observed_sequence: None,
         observed_fix_availability: None,
+        observed_gnss_travel: None,
         media: None,
         frame_id: None,
     };
@@ -9258,4 +9264,127 @@ fn one_share_alike_license_beside_permissive_ones_names_its_own_reason() {
     );
     let two = message(&["gpl-3.0", "cc-by-sa-4.0"]);
     assert!(two.contains("and it cannot carry both"), "{two}");
+}
+
+/// A receiver whose windows say the vehicle covered `gnss_m` metres in each 10 s, beside an ego
+/// trajectory driving `odom_mps` down +x for 30 s, sampled every 100 ms.
+fn gnss_beside_odometry(gnss_m: &[f64], odom_mps: Option<f64>) -> Dataset {
+    use veridex_core::cdm::{EgoPose, Pose, TravelWindow};
+    let mut receiver = stream("/gps/fix", "wall", None, &[0, 30_000_000_000]);
+    receiver.modality = Modality::Gnss;
+    receiver.observed_gnss_travel = Some(
+        gnss_m
+            .iter()
+            .enumerate()
+            .map(|(i, m)| TravelWindow {
+                start_ts: i as i64 * 10_000_000_000,
+                end_ts: i as i64 * 10_000_000_000 + 9_900_000_000,
+                displacement_m: *m,
+                fixes: 100,
+            })
+            .collect(),
+    );
+    let mut ep = episode(0, vec![receiver]);
+    ep.ego_poses = odom_mps.map(|v| {
+        (0..=300)
+            .map(|k| {
+                let ts = k * 100_000_000;
+                EgoPose {
+                    ts,
+                    pose: Pose {
+                        translation: [v * ts as f64 / 1e9, 0.0, 0.0],
+                        rotation: [0.0, 0.0, 0.0, 1.0],
+                    },
+                }
+            })
+            .collect()
+    });
+    dataset(vec![ep])
+}
+
+#[test]
+fn a_mis_scaled_odometry_disagrees_with_the_receiver_and_a_matching_one_does_not() {
+    // The receiver says 10 m/s: 99 m in each 9.9 s window.
+    let receiver = [99.0, 99.0, 99.0];
+    let agree = autonomy::GnssOdometryAgreement.run(&gnss_beside_odometry(&receiver, Some(10.0)));
+    assert!(agree.is_empty(), "{agree:#?}");
+
+    // A wheel radius configured at double its size: the odometry says 20 m/s, smoothly, at every
+    // step — which every single-source check passes.
+    let f = autonomy::GnssOdometryAgreement.run(&gnss_beside_odometry(&receiver, Some(20.0)));
+    assert_eq!(f.len(), 1, "{f:#?}");
+    assert_eq!(f[0].code, "AUTONOMY.GNSS_ODOMETRY_DISAGREE");
+    assert_eq!(f[0].severity, Severity::Warning);
+    assert!(
+        f[0].message.contains("in 3 of 3 compared window(s)")
+            && f[0]
+                .message
+                .contains("GNSS 99.0 m (10.0 m/s), odometry 198.0 m (20.0 m/s)"),
+        "{}",
+        f[0].message
+    );
+}
+
+#[test]
+fn gnss_odometry_disagreement_is_judged_against_the_larger_of_its_two_tolerances() {
+    // Odometry at 10 m/s covers 99 m per window. A quarter of the larger distance is the bound once
+    // it exceeds 5 m: 99 against 132 differs by 33 = a quarter of 132, exactly allowed; 133 is not.
+    let run = |gnss: f64| {
+        autonomy::GnssOdometryAgreement
+            .run(&gnss_beside_odometry(&[gnss], Some(10.0)))
+            .len()
+    };
+    assert_eq!(run(132.0), 0, "exactly a quarter of the larger is allowed");
+    assert_eq!(run(133.0), 1, "past it is not");
+    // At walking pace the 5 m floor is the bound: odometry 0.5 m/s covers 4.95 m, and a receiver
+    // reporting 9.95 m differs by exactly 5 m.
+    let slow = |gnss: f64| {
+        autonomy::GnssOdometryAgreement
+            .run(&gnss_beside_odometry(&[gnss], Some(0.5)))
+            .len()
+    };
+    assert_eq!(slow(9.95), 0, "exactly 5 m is noise");
+    assert_eq!(slow(10.5), 1, "past 5 m and past a quarter is not");
+}
+
+#[test]
+fn a_receiver_with_nothing_to_compare_against_is_an_abstention_not_agreement() {
+    // No ego trajectory at all.
+    let f = autonomy::GnssOdometryAgreement.run(&gnss_beside_odometry(&[99.0], None));
+    assert_eq!(f.len(), 1, "{f:#?}");
+    assert_eq!(f[0].code, "AUTONOMY.GNSS_ODOMETRY_UNCOMPARED");
+    assert_eq!(f[0].severity, Severity::Info);
+    assert!(f[0].message.contains("the episode has no ego trajectory"));
+
+    // A receiver nothing decoded: no travel summary at all.
+    let mut d = gnss_beside_odometry(&[], Some(10.0));
+    d.episodes[0].streams[0].observed_gnss_travel = None;
+    let f = autonomy::GnssOdometryAgreement.run(&d);
+    assert_eq!(f.len(), 1, "{f:#?}");
+    assert!(f[0].message.contains("no usable fix was decoded from it"));
+
+    // Fixes that span under a second say too little about motion to compare.
+    let mut d = gnss_beside_odometry(&[5.0], Some(10.0));
+    d.episodes[0].streams[0]
+        .observed_gnss_travel
+        .as_mut()
+        .unwrap()[0]
+        .end_ts = 999_999_999;
+    let f = autonomy::GnssOdometryAgreement.run(&d);
+    assert_eq!(f.len(), 1, "{f:#?}");
+    assert!(f[0].message.contains("no stretch of fixes spans a second"));
+
+    // A window the trajectory does not reach: the odometry stops at 30 s, the window starts at 40.
+    let mut d = gnss_beside_odometry(&[99.0], Some(10.0));
+    let w = &mut d.episodes[0].streams[0]
+        .observed_gnss_travel
+        .as_mut()
+        .unwrap()[0];
+    w.start_ts = 40_000_000_000;
+    w.end_ts = 49_900_000_000;
+    let f = autonomy::GnssOdometryAgreement.run(&d);
+    assert_eq!(f.len(), 1, "{f:#?}");
+    assert!(f[0]
+        .message
+        .contains("the ego trajectory does not cover both ends of any window"));
 }

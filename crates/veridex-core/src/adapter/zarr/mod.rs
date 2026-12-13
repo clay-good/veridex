@@ -1139,6 +1139,7 @@ fn declared_stream(
         observed_header_stamps: None,
         observed_sequence: None,
         observed_fix_availability: None,
+        observed_gnss_travel: None,
         frame_id: None,
     }))
 }
@@ -1288,6 +1289,7 @@ fn build_stream(
         observed_header_stamps: None,
         observed_sequence: None,
         observed_fix_availability: None,
+        observed_gnss_travel: None,
         media: None,
         frame_id: None,
     }))

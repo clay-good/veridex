@@ -135,7 +135,11 @@ use crate::cdm::{
 /// start at the same byte has the right field names, the right dtypes, the right point count, the
 /// right cadence and the right coordinate frame, and one of its columns is the other's bytes. Same
 /// rule again.
-pub const CANONICAL_VERSION: u32 = 23;
+/// v24 binds each stream's `observed_gnss_travel` — how far its satellite receiver said the vehicle
+/// moved in each window. `AUTONOMY.GNSS_ODOMETRY_DISAGREE` fails a stream on it, and a receiver
+/// whose positions describe a different drive from the odometry's agrees with it on schema, cadence,
+/// fix status and span. Same rule again.
+pub const CANONICAL_VERSION: u32 = 24;
 
 const DOMAIN: &[u8] = b"veridex.cdm.v1\0";
 
@@ -532,6 +536,17 @@ impl Stream {
         e.opt(&self.observed_fix_availability, |e, q| {
             e.u64(q.message_count);
             e.u64(q.unfixed);
+        });
+        // How far the receiver said the vehicle moved, per window. Bound because
+        // `autonomy.gnss-odometry-agreement` fails a stream on it. A sequence, not a set: the
+        // decoder emits windows in the order their fixes arrived, which is fixed by the file.
+        e.opt(&self.observed_gnss_travel, |e, windows| {
+            e.seq(windows, |e, w| {
+                e.i64(w.start_ts);
+                e.i64(w.end_ts);
+                e.f64(w.displacement_m);
+                e.u64(w.fixes);
+            });
         });
         // The sensor's coordinate frame. Bound because `autonomy.sensor-frame-resolution` fails a
         // stream on it: two rigs differing only in which frame a sensor claims are a passing dataset

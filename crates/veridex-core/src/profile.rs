@@ -161,6 +161,10 @@ const WORLD_MODEL_READY_CRITERIA: &[(&str, &str)] = &[
         "no satellite receiver reporting no fix for more than 5% of its messages",
     ),
     (
+        "autonomy.gnss-odometry-agreement",
+        "the satellite receiver and the ego odometry agree on how far the vehicle moved",
+    ),
+    (
         "autonomy.point-cloud-density",
         "every point-cloud sensor actually recorded points",
     ),

@@ -569,6 +569,18 @@ pub struct Stream {
     /// indistinguishable, in a report, from one that never did.
     #[serde(default)]
     pub observed_fix_availability: Option<FixAvailability>,
+    /// How far this stream's satellite receiver said the vehicle moved, one entry per fixed-length
+    /// window of the recording. `None` for every non-GNSS stream, for a receiver that never fixed,
+    /// and for a run that did not open the message bodies. Extension for `autonomy-sensor-data`.
+    ///
+    /// **A summary, never a position.** Each window keeps the straight-line distance between its
+    /// first and last fix and the time between them, and nothing that locates the vehicle: the
+    /// coordinates are read, used and dropped inside the decoder. That is enough to say how fast the
+    /// receiver thinks the vehicle moved, which is what `autonomy.gnss-odometry-agreement` compares
+    /// against the ego trajectory, and it keeps a report or certificate from carrying where a drive
+    /// went.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observed_gnss_travel: Option<Vec<TravelWindow>>,
     /// The coordinate frame this sensor's data is expressed in (a ROS `header.frame_id`, e.g.
     /// `lidar_top` or `camera_front`), when the source records one. This is the name that has to
     /// appear in [`Calibration::transforms`] for the sensor to be relatable to any other — the
@@ -787,6 +799,25 @@ impl FixAvailability {
         }
         self.unfixed as f64 / self.message_count as f64
     }
+}
+
+/// One window of a satellite receiver's travel — see [`Stream::observed_gnss_travel`].
+///
+/// Displacement rather than path length on purpose: a fix carries metres of noise, and summing the
+/// steps between noisy fixes adds that noise up, so a parked vehicle would appear to drive. The
+/// straight line between the first and last fix carries the noise of two fixes, whatever the window
+/// holds.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct TravelWindow {
+    /// Timestamp of the window's first fix.
+    pub start_ts: TimestampNs,
+    /// Timestamp of the window's last fix.
+    pub end_ts: TimestampNs,
+    /// Great-circle distance between the window's first and last fix, in metres, to the millimetre
+    /// (so the hash does not depend on the machine's `sin`).
+    pub displacement_m: f64,
+    /// Fixes the window holds.
+    pub fixes: u64,
 }
 
 /// The media file backing a video stream, and what Veridex learned about it.

@@ -210,6 +210,7 @@ certified av — fail, grade C (76), bound to <the CDM content hash>
     ✓ autonomy.sensor-frame-resolution — every sensor's own frame resolves through the tree to a camera
     ✓ autonomy.gnss-plausibility — every satellite fix is a possible place, and the receiver actually had one
     ✓ autonomy.gnss-fix-availability — no satellite receiver reporting no fix for more than 5% of its messages
+    ✓ autonomy.gnss-odometry-agreement — the satellite receiver and the ego odometry agree on how far the vehicle moved
     ✓ autonomy.point-cloud-density — every point-cloud sensor actually recorded points
     ✓ autonomy.point-cloud-layout — every point cloud's record names the coordinates a consumer reads it by
     ✓ autonomy.image-integrity — every camera actually recorded pixels, at one resolution throughout

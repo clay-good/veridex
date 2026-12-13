@@ -3735,7 +3735,7 @@ fn the_demo_rig_hashes_the_same_on_every_machine() {
         .dataset;
     assert_eq!(
         veridex_core::content_hash(&d).to_hex(),
-        "9405bc157f0de81f5e30f2914982b9c1dd13110dba4ec629812096b0a704270a",
+        "5b088a929fe159eb3c75d045596ae1f08f94f4b21cdde58242f2542fdb0d8626",
         "the demo rig's content hash must not depend on the machine that computed it"
     );
 
@@ -3799,9 +3799,14 @@ fn a_receiver_that_lost_the_sky_moves_nothing_but_its_own_status() {
     let lost = codes("av-no-fix");
     let added: Vec<&String> = lost.iter().filter(|c| !healthy.contains(c)).collect();
     let removed: Vec<&String> = healthy.iter().filter(|c| !lost.contains(c)).collect();
+    // Plus the one abstention losing the fix forces: the fixes before the outage span a fifth of a
+    // second, too short to measure motion over, so the receiver could not be compared with the
+    // odometry — and a comparison that never ran must not read as agreement.
     assert_eq!(
         added,
-        ["AUTONOMY.GNSS_NO_FIX"].iter().collect::<Vec<_>>(),
+        ["AUTONOMY.GNSS_NO_FIX", "AUTONOMY.GNSS_ODOMETRY_UNCOMPARED"]
+            .iter()
+            .collect::<Vec<_>>(),
         "losing the fix must add exactly the finding that counts it"
     );
     assert!(
@@ -4122,4 +4127,47 @@ fn a_recorder_path_and_unconsented_imagery_are_reported_end_to_end() {
             "{code} must not fire on a bag that answers both questions: {clean:?}"
         );
     }
+}
+
+#[test]
+fn the_receiver_and_the_odometry_are_compared_end_to_end_and_a_jump_parts_them() {
+    // Through the real adapter: the demo rig's `NavSatFix` and `Odometry` bodies are decoded, the
+    // receiver's travel is summarized without its coordinates, and the two accounts are compared.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let run = |variant: &str| {
+        let path = dir.path().join(format!("{variant}.mcap"));
+        veridex_demo::mcap::write(&path, variant).expect("write the demo rig");
+        let d = McapAdapter
+            .ingest(&Source::Local(path), &IngestOptions::default())
+            .expect("ingest")
+            .dataset;
+        let travel = d.episodes[0]
+            .streams
+            .iter()
+            .find_map(|s| s.observed_gnss_travel.clone());
+        let findings = veridex_core::checks::autonomy::GnssOdometryAgreement.run(&d);
+        (travel, findings)
+    };
+
+    // The healthy rig drives 10 m/s for a second on both sources: compared, and agreeing.
+    let (travel, findings) = run("av");
+    let travel = travel.expect("the receiver's travel was summarized");
+    assert_eq!(travel.len(), 1);
+    assert_eq!(travel[0].fixes, 11);
+    assert!((travel[0].displacement_m - 10.0).abs() < 0.1, "{travel:?}");
+    assert!(findings.is_empty(), "{findings:#?}");
+    // Distances and timestamps only: nothing that locates the drive reaches the serialized CDM.
+    let json = serde_json::to_string(&travel).unwrap();
+    assert!(!json.contains("37.") && !json.contains("122."), "{json}");
+
+    // One odometry message lands 50 m further on: the odometry now says 60 m, the receiver 10.
+    let (_, findings) = run("av-ego-jump");
+    assert_eq!(findings.len(), 1, "{findings:#?}");
+    assert_eq!(findings[0].code, "AUTONOMY.GNSS_ODOMETRY_DISAGREE");
+    assert!(
+        findings[0].message.contains("GNSS 10.0 m")
+            && findings[0].message.contains("odometry 60.0 m"),
+        "{}",
+        findings[0].message
+    );
 }

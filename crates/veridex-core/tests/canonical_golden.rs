@@ -29,12 +29,12 @@ fn the_canonical_encoding_has_not_changed_without_a_version_bump() {
     let d: Dataset = serde_json::from_str(GOLDEN).expect("the golden fixture parses");
 
     assert_eq!(
-        CANONICAL_VERSION, 23,
+        CANONICAL_VERSION, 24,
         "the encoding version changed; re-pin the hash below in the same commit"
     );
     assert_eq!(
         content_hash(&d).to_hex(),
-        "3e07fff6af31300cbc917697da4ee0e2804ed5f23c364d476586876460a2d56f",
+        "8f71a4ef3c0cafa47473b1a46509a42ab89c5ee4a88bbed894e824d438c2ef06",
         "the canonical encoding changed. If that was deliberate, bump CANONICAL_VERSION and \
          re-pin this vector in the same commit — a hash change without a version bump means two \
          builds disagree about byte-identical data while both claiming the same encoding, and \
@@ -50,6 +50,13 @@ fn the_golden_fixture_still_covers_what_it_claims_to() {
     let d: Dataset = serde_json::from_str(GOLDEN).expect("the golden fixture parses");
 
     assert!(d.calibration.is_some(), "calibration arm");
+    assert!(
+        d.episodes.iter().flat_map(|e| e.streams.iter()).any(|s| s
+            .observed_gnss_travel
+            .as_ref()
+            .is_some_and(|w| !w.is_empty())),
+        "GNSS travel arm — how far the receiver said the vehicle moved, per window"
+    );
     assert!(
         d.episodes.iter().flat_map(|e| e.streams.iter()).any(|s| s
             .observed_diagnostics

@@ -84,6 +84,16 @@ fn sensor_in_frame(name: &str, modality: Modality, ts: &[i64], frame_id: Option<
                 unfixed: 0,
             },
         ),
+        // One window covering the stream, at the 1 m/s crawl `healthy_rig`'s ego trajectory drives
+        // (0.1 m per 100 ms tick), so the receiver and the odometry tell the same story.
+        observed_gnss_travel: (modality == Modality::Gnss && ts.len() > 1).then(|| {
+            vec![veridex_core::cdm::TravelWindow {
+                start_ts: ts[0],
+                end_ts: ts[ts.len() - 1],
+                displacement_m: (ts.len() - 1) as f64 * 0.1,
+                fixes: ts.len() as u64,
+            }]
+        }),
         latched: None,
         declared_range: None,
         point_fields: None,
@@ -250,7 +260,7 @@ fn a_healthy_rig_is_world_model_ready() {
     let r = ReadinessReport::evaluate(&p, &v, &d);
     assert!(r.applicable, "a rig is applicable");
     assert!(r.ready, "a healthy rig should be ready: {:?}", r.criteria);
-    assert_eq!(r.criteria.len(), 14);
+    assert_eq!(r.criteria.len(), 15);
     assert!(r.criteria.iter().all(|c| c.passed));
 }
 
@@ -349,7 +359,7 @@ fn a_readiness_certificate_verifies_offline_and_reports_every_criterion() {
     assert_eq!(doc["verified"], true);
     assert_eq!(doc["readiness"]["ready"], true);
     assert_eq!(doc["readiness"]["profile"], "world-model-ready");
-    assert_eq!(doc["readiness"]["criteria"].as_array().unwrap().len(), 14);
+    assert_eq!(doc["readiness"]["criteria"].as_array().unwrap().len(), 15);
     assert_eq!(doc["cdm_content_hash"], signed.certificate.cdm_content_hash);
 }
 
@@ -1153,6 +1163,7 @@ fn a_receiver_whose_positions_were_never_decoded_does_not_pass_its_criteria() {
     gnss.dim_names = None;
     gnss.observed_dim_stats = None;
     gnss.observed_fix_availability = None;
+    gnss.observed_gnss_travel = None;
 
     let verdict = verdict_for(&d, &p);
     let r = ReadinessReport::evaluate(&p, &verdict, &d);

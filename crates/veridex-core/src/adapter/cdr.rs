@@ -381,6 +381,91 @@ impl FixAvailabilityAccum {
     }
 }
 
+/// A fix held while its window is open: `(ts, lat, lon)`.
+type TimedFix = (i64, f64, f64);
+
+/// Summarizes a receiver's fixes into per-window travel — see [`crate::cdm::TravelWindow`].
+///
+/// The coordinates of a window's first and latest fix are held only while the window is open and
+/// are dropped when it closes; what leaves is a distance and two timestamps. One entry per window
+/// that holds a fix, so the output is bounded by the message count the frame budget already bounds.
+#[derive(Debug, Default, Clone)]
+pub struct GnssTravelAccum {
+    /// The first fix's timestamp, which windows are counted from.
+    anchor: Option<i64>,
+    /// The open window: its index, first fix, latest fix, and fix count.
+    open: Option<(i64, TimedFix, TimedFix, u64)>,
+    windows: Vec<crate::cdm::TravelWindow>,
+}
+
+impl GnssTravelAccum {
+    /// Window length. Long enough that two fixes' metres of noise are small beside the distance a
+    /// moving vehicle covers, short enough that a stretch where the sources part is not averaged away.
+    pub const WINDOW_NS: i64 = 10_000_000_000;
+
+    /// Fold in one decoded sample at `ts`. A no-fix carries no position, and a fix whose latitude or
+    /// longitude is missing, non-finite or impossible is not one either — `AUTONOMY.GNSS_IMPLAUSIBLE`
+    /// reports those — so neither moves a window.
+    pub fn observe(&mut self, ts: i64, sample: &NavSatSample) {
+        let NavSatSample::Fix(values) = sample else {
+            return;
+        };
+        let (Some(Some(lat)), Some(Some(lon))) = (values.first(), values.get(1)) else {
+            return;
+        };
+        let (lat, lon) = (*lat, *lon);
+        if !(lat.is_finite() && lon.is_finite() && lat.abs() <= 90.0 && lon.abs() <= 180.0) {
+            return;
+        }
+        let anchor = *self.anchor.get_or_insert(ts);
+        let index = ts.saturating_sub(anchor).div_euclid(Self::WINDOW_NS);
+        match &mut self.open {
+            Some((open, _, last, fixes)) if *open == index && ts >= last.0 => {
+                *last = (ts, lat, lon);
+                *fixes += 1;
+            }
+            _ => {
+                self.close();
+                self.open = Some((index, (ts, lat, lon), (ts, lat, lon), 1));
+            }
+        }
+    }
+
+    fn close(&mut self) {
+        if let Some((_, first, last, fixes)) = self.open.take() {
+            self.windows.push(crate::cdm::TravelWindow {
+                start_ts: first.0,
+                end_ts: last.0,
+                // Rounded to the millimetre because this lands in the content hash, and the
+                // haversine's `sin`/`cos`/`asin` go to the platform's libm, which Rust does not
+                // promise is bit-identical across machines: a certificate issued on one must verify
+                // on another. A millimetre is far below a fix's own noise.
+                displacement_m: (haversine_m(first.1, first.2, last.1, last.2) * 1000.0).round()
+                    / 1000.0,
+                fixes,
+            });
+        }
+    }
+
+    /// The windows, or `None` for a stream that carried no usable fix.
+    pub fn finish(mut self) -> Option<Vec<crate::cdm::TravelWindow>> {
+        self.close();
+        (!self.windows.is_empty()).then_some(self.windows)
+    }
+}
+
+/// Great-circle distance in metres between two `(lat, lon)` points in degrees, on the IUGG mean
+/// Earth radius. Spherical rather than ellipsoidal: the error is under 0.5%, far inside the
+/// tolerance the agreement check compares at.
+pub fn haversine_m(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
+    const EARTH_RADIUS_M: f64 = 6_371_008.8;
+    let (p1, p2) = (lat1.to_radians(), lat2.to_radians());
+    let dp = p2 - p1;
+    let dl = (lon2 - lon1).to_radians();
+    let a = (dp / 2.0).sin().powi(2) + p1.cos() * p2.cos() * (dl / 2.0).sin().powi(2);
+    2.0 * EARTH_RADIUS_M * a.sqrt().min(1.0).asin()
+}
+
 /// Accumulates a camera stream's frame dimensions, as a running summary rather than a `Vec` for the
 /// same reason [`PointCountAccum`] is one: the number of messages on a topic is chosen by the file.
 ///

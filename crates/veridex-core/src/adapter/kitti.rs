@@ -863,6 +863,7 @@ fn ingest_drive(path: &Path, options: &IngestOptions) -> Result<Ingested, Ingest
             observed_header_stamps: None,
             observed_sequence: None,
             observed_fix_availability: (fix.message_count > 0).then_some(fix),
+            observed_gnss_travel: None,
             media: None,
             // The sensor directory is the coordinate frame the calibration relates, so a sensor's
             // own name is the frame the spatial checks resolve it through.
@@ -908,6 +909,7 @@ fn ingest_drive(path: &Path, options: &IngestOptions) -> Result<Ingested, Ingest
                     // The fix is the receiver's statement about the position, and it is reported
                     // once, on the stream that carries the position.
                     observed_fix_availability: None,
+                    observed_gnss_travel: None,
                     media: None,
                     frame_id: Some(OXTS_FRAME.to_string()),
                 });
