@@ -671,6 +671,12 @@ impl SequenceComplete {
     /// false positive, while still catching a real 10% drop rate.
     const MULTIPLE_TOLERANCE: f64 = 0.15;
 
+    /// An interval longer than this many cadence periods is a *silence* rather than jitter: past the
+    /// CV gate's 0.40 it lies some five standard deviations out, which ordinary jitter does not
+    /// reach. The same factor as `TEMPORAL.GAP`'s default, so the abstention that names a silence
+    /// can point at the gap finding reporting it.
+    const SILENCE_PERIODS: f64 = 3.0;
+
     /// Grade a stream from the publisher's own per-message counter, rather than from its timing.
     ///
     /// This is the same question `AUTONOMY.SEQUENCE_COMPLETE` estimates — did this sensor's frames
@@ -811,6 +817,8 @@ impl SequenceComplete {
             // none of which has a cadence whose gaps mean dropped observations. Reporting those as
             // unjudged would be noise on every sound recording.
             let mut unmeasured: Vec<&str> = Vec::new();
+            // Sensors whose cadence is steady but stops for stretches: (name, silences, longest).
+            let mut interrupted: Vec<(&str, usize, i64)> = Vec::new();
             for stream in &ep.streams {
                 // A publisher that numbers its messages has already counted them, so where the
                 // numbering survived the recording there is nothing left to estimate. The estimate
@@ -860,7 +868,30 @@ impl SequenceComplete {
                         / intervals.len() as f64;
                     if variance.sqrt() / mean > Self::MAX_INTERVAL_CV {
                         if stream.modality.is_sensor() {
-                            unmeasured.push(stream.name.as_str());
+                            // Abstaining is right either way — a sensor that stopped and an
+                            // on-change signal that idled on its bus cycle leave the same
+                            // timestamps, holes at exact multiples included — but the cause must
+                            // be the true one. A steady cadence broken by a few long silences is
+                            // not "irregular", and those silences are exactly what
+                            // `TEMPORAL.GAP` reports.
+                            let long: Vec<i64> = intervals
+                                .iter()
+                                .copied()
+                                .filter(|d| *d as f64 > Self::SILENCE_PERIODS * median)
+                                .collect();
+                            let rest: Vec<f64> = intervals
+                                .iter()
+                                .filter(|d| **d as f64 <= Self::SILENCE_PERIODS * median)
+                                .map(|d| *d as f64)
+                                .collect();
+                            if !long.is_empty()
+                                && coefficient_of_variation(&rest) <= Self::MAX_INTERVAL_CV
+                            {
+                                let longest = long.iter().copied().max().unwrap_or_default();
+                                interrupted.push((stream.name.as_str(), long.len(), longest));
+                            } else {
+                                unmeasured.push(stream.name.as_str());
+                            }
                         }
                         continue;
                     }
@@ -936,8 +967,36 @@ impl SequenceComplete {
             // `world-model-ready` judges "no rig sensor dropping more than 5% of its frames" here,
             // and a criterion passes when its check ran and found nothing — so a rig whose sensors
             // were all unjudgeable certified against a measurement none of them received.
-            if frames_read && !unmeasured.is_empty() {
-                let named = unmeasured.join(", ");
+            if frames_read && !(unmeasured.is_empty() && interrupted.is_empty()) {
+                let mut clauses: Vec<String> = Vec::new();
+                if !unmeasured.is_empty() {
+                    clauses.push(format!(
+                        "{} rig sensor(s) carry neither publisher numbering nor a cadence regular \
+                         enough to imply how many frames were due, so nothing here says whether \
+                         they dropped any ({})",
+                        unmeasured.len(),
+                        unmeasured.join(", ")
+                    ));
+                }
+                if !interrupted.is_empty() {
+                    let named: Vec<String> = interrupted
+                        .iter()
+                        .map(|(name, n, longest)| {
+                            format!(
+                                "{name}: {n} silence(s), longest {:.1} ms",
+                                *longest as f64 / 1e6
+                            )
+                        })
+                        .collect();
+                    clauses.push(format!(
+                        "{} rig sensor(s) keep a steady cadence that stops for longer than three \
+                         periods ({}) — a sensor that stopped and an on-change signal that idled \
+                         leave the same timestamps, so nothing here says how many frames those \
+                         silences swallowed; `TEMPORAL.GAP` reports each one",
+                        interrupted.len(),
+                        named.join("; ")
+                    ));
+                }
                 findings.push(
                     Finding::new(
                         self.id(),
@@ -945,13 +1004,7 @@ impl SequenceComplete {
                         Severity::Info,
                         Location::Episode { episode: ep.index },
                         "AUTONOMY.SEQUENCE_UNMEASURED",
-                        format!(
-                            "episode {}: {} rig sensor(s) carry neither publisher numbering nor a \
-                             cadence regular enough to imply how many frames were due, so nothing \
-                             here says whether they dropped any ({named})",
-                            ep.index,
-                            unmeasured.len()
-                        ),
+                        format!("episode {}: {}", ep.index, clauses.join("; and ")),
                     )
                     .with_risk(
                         "A dropped frame leaves no trace in a recording that does not number its \
@@ -4088,4 +4141,17 @@ impl Check for DeclaredByteOrder {
         }
         findings
     }
+}
+
+/// Population coefficient of variation (std / mean); 0 for an empty or zero-mean sample.
+fn coefficient_of_variation(values: &[f64]) -> f64 {
+    if values.is_empty() {
+        return 0.0;
+    }
+    let mean = values.iter().sum::<f64>() / values.len() as f64;
+    if mean <= 0.0 {
+        return 0.0;
+    }
+    let variance = values.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / values.len() as f64;
+    variance.sqrt() / mean
 }

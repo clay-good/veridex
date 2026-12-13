@@ -10,6 +10,16 @@ change. Runs end-to-end: ingest → validate → score → report → sign.
 
 ### Added
 
+- **A sensor that stops mid-run is no longer called irregular.** Building the defect the per-tick
+  alignment follow-up was set aside for (a LiDAR silent for 0.4 s of a 10 s drive, start, end and
+  span intact) confirmed `TEMPORAL.GAP` reports it. It also showed `AUTONOMY.SEQUENCE_UNMEASURED`
+  explaining its abstention with a false cause: one long silence pushes the interval CV past the
+  gate, so a perfectly steady sensor was said to lack "a cadence regular enough". Abstaining is
+  still right, because a sensor that stopped and an on-change signal that idled on its bus cycle
+  leave identical timestamps, holes at exact multiples included. A first attempt to count such holes
+  as drops would have charged the event-driven CAN fixture as 88% dropped. The finding now names
+  these sensors separately, with their silences and the longest one, and points at `TEMPORAL.GAP`.
+
 - **A known sensor latency can be declared, per stream, instead of loosened for every stream.**
   `[stream_offsets_ms]` in `veridex.toml` (`lidar = 200`) tells `TEMPORAL.START_OFFSET` and
   `TEMPORAL.END_OFFSET` that one stream is triggered a constant 200 ms late. They subtract it from

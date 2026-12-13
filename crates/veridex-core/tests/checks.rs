@@ -2916,6 +2916,77 @@ fn rig_stream(name: &str, modality: Modality, span_ns: i64) -> Stream {
 }
 
 #[test]
+fn a_sensor_silent_mid_run_is_a_gap_even_when_every_rig_check_passes() {
+    // The per-tick alignment follow-up (every sensor present in each window) was set aside on the
+    // claim that `TEMPORAL.GAP` already reports a sensor going silent mid-run. Built rather than
+    // asserted: a LiDAR that stops for 0.4 s in a 10 s, 100 Hz drive keeps its start, its end and its
+    // span — so the sync and offset checks cannot see it. `AUTONOMY.SEQUENCE_COMPLETE` rightly
+    // abstains (a sensor that stopped and an on-change signal that idled leave the same timestamps),
+    // and building this found that its abstention gave a false cause: "a cadence too irregular", of
+    // a perfectly steady sensor. It now names the silence and points at the gap, which must fire.
+    const STEP_NS: i64 = 10_000_000;
+    let silent = 4_000_000_000..4_400_000_000;
+    let lidar_ts: Vec<i64> = (0..=1_000)
+        .map(|i| i * STEP_NS)
+        .filter(|t| !silent.contains(t))
+        .collect();
+    let mut lidar = stream("lidar", "rig", None, &lidar_ts);
+    lidar.modality = Modality::PointCloud;
+    let d = dataset(vec![episode(
+        0,
+        vec![
+            lidar,
+            rig_stream("gnss", Modality::Gnss, 10_000_000_000),
+            rig_stream("imu", Modality::Imu, 10_000_000_000),
+        ],
+    )]);
+    let engine = veridex_core::checks::default_engine().unwrap();
+    let verdict = engine.run(
+        &d,
+        veridex_core::content_hash(&d),
+        &veridex_core::RunConfig::default(),
+    );
+    let codes: Vec<&str> = verdict.findings.iter().map(|f| f.code.as_str()).collect();
+    for silent_check in [
+        "AUTONOMY.RIG_SYNC",
+        "AUTONOMY.SEQUENCE_COMPLETE",
+        "TEMPORAL.START_OFFSET",
+        "TEMPORAL.END_OFFSET",
+    ] {
+        assert!(
+            !codes.contains(&silent_check),
+            "{silent_check} in {codes:?}"
+        );
+    }
+    let gap = verdict
+        .findings
+        .iter()
+        .find(|f| f.code == "TEMPORAL.GAP")
+        .unwrap_or_else(|| panic!("a 0.4 s silence must be reported: {codes:?}"));
+    assert!(gap.message.contains("lidar"), "{}", gap.message);
+    let abstention = verdict
+        .findings
+        .iter()
+        .find(|f| f.code == "AUTONOMY.SEQUENCE_UNMEASURED")
+        .expect("the drop count is abstained on, and says so");
+    assert!(
+        abstention
+            .message
+            .contains("lidar: 1 silence(s), longest 410.0 ms")
+            && abstention
+                .message
+                .contains("`TEMPORAL.GAP` reports each one"),
+        "{}",
+        abstention.message
+    );
+    assert!(
+        !abstention.message.contains("regular enough"),
+        "a steady sensor is not irregular: {}",
+        abstention.message
+    );
+}
+
+#[test]
 fn a_rig_with_a_drifting_sensor_is_flagged_once() {
     // Three AV-native rig sensors: LiDAR and GNSS span 1.0 s, the IMU only 0.7 s (0.3 s drift).
     let ep = episode(

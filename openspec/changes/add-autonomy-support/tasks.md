@@ -173,7 +173,11 @@ No code until this change is approved; this is the build plan.
       inter-frame cadence implies over its active span, flagged beyond `max_drop_fraction` (default
       5%). Robust median baseline, no declared rate needed; rig-only. Proven end-to-end through the
       MCAP adapter + unit tests. Windowed cross-sensor per-tick alignment (all sensors present in each
-      tick) is a richer follow-up once decoded per-sensor cadences/offsets exist.
+      tick) was the richer follow-up; built as a defect rather than assumed, a sensor silent mid-run
+      with its start, end and span intact is reported by `TEMPORAL.GAP`
+      (`a_sensor_silent_mid_run_is_a_gap_even_when_every_rig_check_passes`). That test found this
+      check's abstention giving a false cause for it ("a cadence too irregular", of a steady sensor);
+      it now names the silences and points at the gap.
 
 ## A3 — Provenance + coverage
 - [x] Autonomy provenance elements (sensor/firmware, calibration session, platform/drive IDs,
