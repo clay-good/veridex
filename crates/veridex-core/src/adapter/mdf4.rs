@@ -87,6 +87,160 @@ const SUPPORTED_VERSIONS: &[&str] = &["4.00", "4.10", "4.11", "4.20"];
 /// Adapter for an ASAM MDF 4.x (`.mf4`) measurement file.
 pub struct Mdf4Adapter;
 
+/// The bytes of an MF4 file, as the block readers see them: by absolute offset, `get` and `len`
+/// exactly as a slice of the whole file would answer.
+///
+/// A full read holds the file **whole**, because its record data is resolved from blocks anywhere in
+/// it. A metadata-only run never reads a record, so it holds a **sparse** image instead: the
+/// identification block, every metadata block this reader parses (`##HD`, `##DG`, `##CG`, `##CN`,
+/// `##CC`, `##TX`, `##MD`, `##SI`) in full, and only the header and links of anything else they link
+/// to — a `##DT` holding gigabytes of samples costs its 24 bytes. A range outside what was read is
+/// `None`, the same answer a slice gives for a range past its end, and the metadata path asks for
+/// no such range. So `--metadata-only` describes an MF4 of any size, as its error hint has long
+/// promised.
+pub(super) enum Image {
+    Whole(Vec<u8>),
+    Sparse {
+        len: u64,
+        blocks: std::collections::BTreeMap<u64, Vec<u8>>,
+    },
+}
+
+/// The block ids [`Image::Sparse`] reads in full: every block the metadata path parses.
+const METADATA_BLOCKS: [&[u8; 4]; 8] = [
+    b"##HD", b"##DG", b"##CG", b"##CN", b"##CC", b"##TX", b"##MD", b"##SI",
+];
+
+/// The most metadata a sparse image will hold. Real block trees are kilobytes to a few megabytes; a
+/// file whose links reach more than this is refused rather than allowed to grow the image unbounded.
+const MAX_SPARSE_BYTES: u64 = 256 * 1024 * 1024;
+
+impl Image {
+    fn load(path: &std::path::Path, options: &IngestOptions) -> Result<Image, IngestError> {
+        #[cfg(test)]
+        if FORCE_WHOLE.with(|f| f.get()) {
+            return Ok(Image::Whole(
+                std::fs::read(path).map_err(|e| IngestError::Io(e.to_string()))?,
+            ));
+        }
+        if !options.metadata_only {
+            return Ok(Image::Whole(super::read_source_whole(
+                path,
+                FORMAT_ID,
+                options,
+                "check it from its block headers with --metadata-only, which reads no sample, or \
+                 raise the ceiling with --max-source-bytes (0 removes it)",
+            )?));
+        }
+        Image::sparse(std::fs::File::open(path).map_err(|e| IngestError::Io(e.to_string()))?)
+    }
+
+    /// Walk the block graph from the header by seeks, reading what [`Image`] describes.
+    fn sparse<R: Read + std::io::Seek>(mut file: R) -> Result<Image, IngestError> {
+        use std::io::SeekFrom;
+        let io = |e: std::io::Error| IngestError::Io(e.to_string());
+        let len = file.seek(SeekFrom::End(0)).map_err(io)?;
+        let mut blocks = std::collections::BTreeMap::new();
+        let mut held = 0u64;
+        // The identification block: whatever of the first 64 bytes exists.
+        let mut id = vec![0u8; len.min(64) as usize];
+        file.seek(SeekFrom::Start(0)).map_err(io)?;
+        file.read_exact(&mut id).map_err(io)?;
+        blocks.insert(0, id);
+
+        let mut pending = vec![64u64];
+        let mut seen = BTreeSet::new();
+        while let Some(at) = pending.pop() {
+            if at < 64 || !seen.insert(at) {
+                continue;
+            }
+            // The same validation `block_header` applies; a block it would reject is not read, and
+            // the parser, finding nothing there, rejects it the same way.
+            let Some(end_of_header) = at.checked_add(24).filter(|&e| e <= len) else {
+                continue;
+            };
+            let mut header = [0u8; 24];
+            file.seek(SeekFrom::Start(at)).map_err(io)?;
+            file.read_exact(&mut header).map_err(io)?;
+            let length = u64::from_le_bytes(header[8..16].try_into().expect("8 bytes"));
+            let link_count = u64::from_le_bytes(header[16..24].try_into().expect("8 bytes"));
+            let Some(links_end) = link_count
+                .checked_mul(8)
+                .and_then(|l| end_of_header.checked_add(l))
+            else {
+                continue;
+            };
+            let fits = at.checked_add(length).is_some_and(|end| end <= len);
+            if links_end > at.saturating_add(length) || !fits {
+                continue;
+            }
+            let full = METADATA_BLOCKS.iter().any(|m| **m == header[0..4]);
+            let keep = if full { length } else { links_end - at };
+            held = held.saturating_add(keep);
+            if held > MAX_SPARSE_BYTES {
+                return Err(IngestError::Parse {
+                    format_id: FORMAT_ID,
+                    message: format!(
+                        "the block headers reachable from the file header add up to more than \
+                         {MAX_SPARSE_BYTES} bytes, far past any real MF4's metadata; the block \
+                         graph is corrupt"
+                    ),
+                });
+            }
+            let mut block = vec![0u8; keep as usize];
+            block[..24].copy_from_slice(&header);
+            file.read_exact(&mut block[24..]).map_err(io)?;
+            if full {
+                for n in 0..link_count as usize {
+                    let raw = &block[24 + n * 8..32 + n * 8];
+                    let target = u64::from_le_bytes(raw.try_into().expect("8 bytes"));
+                    if target != 0 {
+                        pending.push(target);
+                    }
+                }
+            }
+            blocks.insert(at, block);
+        }
+        Ok(Image::Sparse { len, blocks })
+    }
+
+    /// The identification block: whatever of the file's first 64 bytes exists.
+    fn identification(&self) -> &[u8] {
+        self.get(0..self.len().min(64)).unwrap_or(&[])
+    }
+
+    fn len(&self) -> usize {
+        match self {
+            Image::Whole(bytes) => bytes.len(),
+            Image::Sparse { len, .. } => usize::try_from(*len).unwrap_or(usize::MAX),
+        }
+    }
+
+    fn get(&self, range: std::ops::Range<usize>) -> Option<&[u8]> {
+        match self {
+            Image::Whole(bytes) => bytes.get(range),
+            Image::Sparse { blocks, .. } => {
+                // The nearest blocks starting at or before the range; a few, so blocks a corrupt
+                // file overlaps still answer, without a scan of the whole map.
+                blocks
+                    .range(..=range.start as u64)
+                    .rev()
+                    .take(16)
+                    .find_map(|(&at, block)| {
+                        let at = at as usize;
+                        block.get(range.start.checked_sub(at)?..range.end.checked_sub(at)?)
+                    })
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Read the file whole even under `--metadata-only`, so a test can compare the two images.
+    static FORCE_WHOLE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// A block header: the 4-byte id (`##DG`), the total block length, and the number of links that
 /// follow the header.
 #[derive(Debug, Clone, Copy)]
@@ -97,7 +251,7 @@ struct BlockHeader {
 }
 
 /// Bytes of a block's header at `at`, or `None` if the file is too short or the length is absurd.
-fn block_header(bytes: &[u8], at: u64) -> Option<BlockHeader> {
+fn block_header(bytes: &Image, at: u64) -> Option<BlockHeader> {
     let at = usize::try_from(at).ok()?;
     let raw = bytes.get(at..at.checked_add(24)?)?;
     let mut id = [0u8; 4];
@@ -124,7 +278,7 @@ fn block_header(bytes: &[u8], at: u64) -> Option<BlockHeader> {
 }
 
 /// The `n`-th link of the block at `at`, or `None` when the block has fewer links.
-fn link(bytes: &[u8], at: u64, header: &BlockHeader, n: u64) -> Option<u64> {
+fn link(bytes: &Image, at: u64, header: &BlockHeader, n: u64) -> Option<u64> {
     if n >= header.link_count {
         return None;
     }
@@ -134,12 +288,12 @@ fn link(bytes: &[u8], at: u64, header: &BlockHeader, n: u64) -> Option<u64> {
 }
 
 /// A link that is set (MDF encodes "absent" as 0).
-fn opt_link(bytes: &[u8], at: u64, header: &BlockHeader, n: u64) -> Option<u64> {
+fn opt_link(bytes: &Image, at: u64, header: &BlockHeader, n: u64) -> Option<u64> {
     link(bytes, at, header, n).filter(|&l| l != 0)
 }
 
 /// The block's data section — everything after the header and links.
-fn data_section<'a>(bytes: &'a [u8], at: u64, header: &BlockHeader) -> Option<&'a [u8]> {
+fn data_section<'a>(bytes: &'a Image, at: u64, header: &BlockHeader) -> Option<&'a [u8]> {
     let start = usize::try_from(at).ok()? + 24 + usize::try_from(header.link_count).ok()? * 8;
     let end = usize::try_from(at).ok()? + usize::try_from(header.length).ok()?;
     bytes.get(start..end)
@@ -159,7 +313,7 @@ fn le_f64(b: &[u8], at: usize) -> Option<f64> {
 }
 
 /// The text of a `##TX` block, trimmed at its terminating NUL.
-fn text_block(bytes: &[u8], at: u64) -> Option<String> {
+fn text_block(bytes: &Image, at: u64) -> Option<String> {
     let header = block_header(bytes, at)?;
     if &header.id != b"##TX" {
         return None;
@@ -173,7 +327,7 @@ fn text_block(bytes: &[u8], at: u64) -> Option<String> {
 ///
 /// MDF lets any comment link point at either, so a reader that accepts only one silently ignores
 /// half the files that carry the thing it is looking for.
-fn comment_text(bytes: &[u8], at: u64) -> Option<String> {
+fn comment_text(bytes: &Image, at: u64) -> Option<String> {
     let header = block_header(bytes, at)?;
     if &header.id != b"##MD" && &header.id != b"##TX" {
         return None;
@@ -675,7 +829,7 @@ fn table_lookup(pairs: &[(f64, f64)], interpolate: bool, raw: f64) -> f64 {
 
 /// Read a `##CC` conversion block. Returns the conversion and, when the type is one this adapter
 /// does not apply, that type number so the caller can report it.
-fn conversion_at(bytes: &[u8], at: u64) -> (Conversion, Option<u8>) {
+fn conversion_at(bytes: &Image, at: u64) -> (Conversion, Option<u8>) {
     let Some(header) = block_header(bytes, at) else {
         return (Conversion::Identity, None);
     };
@@ -959,7 +1113,7 @@ fn sign_extend(value: u64, bits: usize) -> i64 {
 }
 
 /// Read a `##CN` block into a [`Channel`].
-fn channel_at(bytes: &[u8], at: u64) -> Option<Channel> {
+fn channel_at(bytes: &Image, at: u64) -> Option<Channel> {
     let header = block_header(bytes, at)?;
     if &header.id != b"##CN" {
         return None;
@@ -1052,7 +1206,7 @@ const SI_BUS_TYPES: &[&str] = &[
 ///
 /// A source with no name is not a source: it would put an empty string into `provenance.sensor`,
 /// which reads as extracted knowledge and is not any.
-fn source_at(bytes: &[u8], at: u64) -> Option<AcquisitionSource> {
+fn source_at(bytes: &Image, at: u64) -> Option<AcquisitionSource> {
     let header = block_header(bytes, at)?;
     if &header.id != b"##SI" {
         return None;
@@ -1157,18 +1311,13 @@ impl Adapter for Mdf4Adapter {
                 message: "remote MF4 ingestion is not supported".into(),
             });
         };
-        // An MF4 file is a graph of links between blocks anywhere in the file, so it is read whole;
-        // one larger than this ingest will hold is refused by name rather than by the allocator, and
-        // `--metadata-only` describes it from its block headers at any size.
-        let bytes = super::read_source_whole(
-            path,
-            FORMAT_ID,
-            options,
-            "raise the ceiling with --max-source-bytes (0 removes it); an MF4 is held whole even for \
-             a header-only run, because its block graph is a web of offsets into the file",
-        )?;
+        // An MF4 file is a graph of links between blocks anywhere in the file, so a full read holds
+        // it whole; one larger than this ingest will hold is refused by name rather than by the
+        // allocator. A metadata-only run reads only the blocks it describes — see [`Image`] — so it
+        // answers at any size.
+        let bytes = Image::load(path, options)?;
 
-        let version = id_version(&bytes).ok_or_else(|| IngestError::Parse {
+        let version = id_version(bytes.identification()).ok_or_else(|| IngestError::Parse {
             format_id: FORMAT_ID,
             message: "not an MDF file (missing `MDF` identification block)".into(),
         })?;
@@ -1312,7 +1461,7 @@ impl Adapter for Mdf4Adapter {
             value: Some(FORMAT_ID.into()),
             class: ProvenanceClass::Known,
         }];
-        if let Some(program) = id_program(&bytes) {
+        if let Some(program) = id_program(bytes.identification()) {
             metadata.push(("mdf_program".into(), program.clone()));
             elements.push(ProvenanceElement {
                 key: "recorder".into(),
@@ -1524,7 +1673,7 @@ struct ChannelGroupInfo {
 /// Ingest one `##DG`: resolve its channel groups, decode records, and emit a stream per channel.
 #[allow(clippy::too_many_arguments)]
 fn ingest_data_group(
-    bytes: &[u8],
+    bytes: &Image,
     dg_at: u64,
     dg: &BlockHeader,
     group_index: u64,
@@ -1866,7 +2015,7 @@ const ZIP_TRANSPOSED_DEFLATE: u8 = 1;
 /// `out.unread`: whatever the caller does next, it must not be to decode part of a stream, because a
 /// missing list element shifts every record after it.
 fn resolve_records<'a>(
-    bytes: &'a [u8],
+    bytes: &'a Image,
     at: u64,
     locator: &dyn Fn(&str) -> String,
     seen: &mut BTreeSet<u64>,
@@ -1983,7 +2132,7 @@ fn resolve_records<'a>(
 
 /// One data-list element or one whole data block: `##DT` verbatim, `##DZ` decompressed.
 fn resolve_leaf<'a>(
-    bytes: &'a [u8],
+    bytes: &'a Image,
     at: u64,
     header: &BlockHeader,
     locator: &dyn Fn(&str) -> String,
@@ -2018,7 +2167,7 @@ fn resolve_leaf<'a>(
 /// match the declared length is reported rather than decoded — a short buffer would silently drop
 /// the tail of the measurement.
 fn inflate_dz(
-    bytes: &[u8],
+    bytes: &Image,
     at: u64,
     header: &BlockHeader,
     locator: &dyn Fn(&str) -> String,
@@ -2702,13 +2851,13 @@ mod tests {
         let mut bytes = vec![0u8; 24];
         bytes[0..4].copy_from_slice(b"##DG");
         bytes[8..16].copy_from_slice(&(1u64 << 32).to_le_bytes());
-        assert!(block_header(&bytes, 0).is_none());
+        assert!(block_header(&Image::Whole(bytes.clone()), 0).is_none());
         // Claims more links than the block length can hold.
         let mut bytes = vec![0u8; 24];
         bytes[0..4].copy_from_slice(b"##DG");
         bytes[8..16].copy_from_slice(&24u64.to_le_bytes());
         bytes[16..24].copy_from_slice(&4u64.to_le_bytes());
-        assert!(block_header(&bytes, 0).is_none());
+        assert!(block_header(&Image::Whole(bytes.clone()), 0).is_none());
     }
 
     #[test]
@@ -2758,5 +2907,92 @@ mod tests {
         // Anything that isn't an MDF file has no version.
         assert_eq!(id_version(b"NOTMDF__4.10____"), None);
         assert_eq!(id_version(&[]), None);
+    }
+}
+
+#[cfg(test)]
+mod sparse_image_tests {
+    use super::*;
+
+    fn describe(path: &std::path::Path, whole: bool) -> Ingested {
+        FORCE_WHOLE.with(|f| f.set(whole));
+        let options = IngestOptions {
+            metadata_only: true,
+            ..Default::default()
+        };
+        let out = Mdf4Adapter.ingest(&Source::Local(path.to_path_buf()), &options);
+        FORCE_WHOLE.with(|f| f.set(false));
+        out.expect("ingest")
+    }
+
+    /// Every demo measurement is described the same from the sparse image as from the whole file:
+    /// the metadata path asks only for bytes the sparse image read.
+    #[test]
+    fn a_metadata_only_run_describes_every_demo_measurement_as_the_whole_file_does() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for variant in veridex_demo::mf4::VARIANTS {
+            let path = dir.path().join(format!("{variant}.mf4"));
+            veridex_demo::mf4::write(&path, variant).expect("write");
+            assert_eq!(
+                describe(&path, false),
+                describe(&path, true),
+                "{variant}: sparse and whole images disagree"
+            );
+        }
+    }
+
+    /// The samples are what a sparse image skips: a data block's bytes are never read, only its
+    /// header, however large it is.
+    #[test]
+    fn a_sparse_image_holds_the_metadata_and_not_the_samples() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("rig.mf4");
+        veridex_demo::mf4::write(&path, "uncompressed").expect("write");
+        let file_len = std::fs::metadata(&path).expect("stat").len();
+        let Image::Sparse { blocks, len } =
+            Image::sparse(std::fs::File::open(&path).expect("open")).expect("sparse")
+        else {
+            panic!("a sparse image");
+        };
+        assert_eq!(len, file_len);
+        let held: usize = blocks.values().map(Vec::len).sum();
+        let samples: u64 = blocks
+            .iter()
+            .filter(|(_, b)| matches!(&b[..4], b"##DT" | b"##DZ"))
+            .map(|(_, b)| u64::from_le_bytes(b[8..16].try_into().unwrap()))
+            .sum();
+        assert!(samples > 0, "the demo holds a data block");
+        assert!(
+            blocks
+                .values()
+                .filter(|b| matches!(&b[..4], b"##DT" | b"##DZ"))
+                .all(|b| b.len() == 24),
+            "a data block is held as its header alone"
+        );
+        assert!(
+            (held as u64) < file_len - samples + 24 * 64,
+            "held {held} of {file_len} bytes, {samples} of them samples"
+        );
+    }
+
+    /// A link loop, or a link to itself, is walked once.
+    #[test]
+    fn a_block_graph_that_links_back_on_itself_is_walked_once() {
+        let mut bytes = vec![0u8; 64];
+        bytes[0..3].copy_from_slice(b"MDF");
+        bytes[8..12].copy_from_slice(b"4.10");
+        // ##HD at 64 with one link, back to itself.
+        let mut hd = vec![0u8; 32];
+        hd[0..4].copy_from_slice(b"##HD");
+        hd[8..16].copy_from_slice(&32u64.to_le_bytes());
+        hd[16..24].copy_from_slice(&1u64.to_le_bytes());
+        hd[24..32].copy_from_slice(&64u64.to_le_bytes());
+        bytes.extend_from_slice(&hd);
+        let Image::Sparse { blocks, .. } =
+            Image::sparse(std::io::Cursor::new(bytes)).expect("sparse")
+        else {
+            panic!("a sparse image");
+        };
+        assert_eq!(blocks.len(), 2);
     }
 }

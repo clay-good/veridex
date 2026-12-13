@@ -12,8 +12,8 @@ memory, because the frame count is a product of two numbers the file itself cont
 expansion at 100x the file's own size with a 64 MiB floor — so a small file cannot unpack into a
 gigabyte, while a genuinely large log keeps a proportionate allowance. And a **source-size ceiling**
 (4 GiB by default) on one source file. ASAM MF4 and a SQLite rosbag2 `.db3` are random-access
-containers — the block graph is a web of offsets, SQLite seeks — so each is read whole by design,
-and a file past the ceiling is refused on `stat`, before the allocation. Without it the run does not
+containers — the block graph is a web of offsets, SQLite seeks — so a full read holds each whole by
+design (an MF4 under `--metadata-only` holds only its metadata blocks), and a file past the ceiling is refused on `stat`, before the allocation. Without it the run does not
 fail with a verdict, it fails with the process: a failed allocation aborts, and the OOM killer does
 not wait for that. **MCAP and ROS 1 bags are streamed** — a `.mcap` file, a rosbag2 bag's `.mcap`
 shards and a ROS 1 `.bag` are read a record at a time, so what stays resident is one chunk rather

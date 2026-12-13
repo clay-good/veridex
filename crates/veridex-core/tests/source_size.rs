@@ -146,34 +146,33 @@ fn a_rosbag2_shard_past_the_ceiling_is_refused_before_any_shard_is_opened() {
 /// `--metadata-only` as a way out. The check still has to come *before* the parse: a file refused on
 /// size is refused whatever its contents are.
 #[test]
-fn an_mf4_past_the_ceiling_is_refused_before_it_is_parsed() {
+fn an_mf4_past_the_ceiling_is_refused_in_full_and_described_from_its_block_headers() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("measurement.mf4");
-    // An identification block is all detection reads; the rest of this file is nothing at all, so a
-    // parse would fail — and must not be what happens.
-    let mut bytes = vec![0u8; 64];
-    bytes[0..8].copy_from_slice(b"MDF     ");
-    bytes[8..16].copy_from_slice(b"4.10    ");
-    bytes[28..30].copy_from_slice(&410u16.to_le_bytes());
-    std::fs::write(&path, &bytes).unwrap();
+    veridex_demo::mf4::write(&path, "uncompressed").unwrap();
 
-    for options in [
-        capped(1),
-        IngestOptions {
+    // A full read holds the file whole, so it is refused before the parse, and pointed at the run
+    // that is not.
+    let err = ingest(&path, &capped(1)).expect_err("a full read over the ceiling is refused");
+    assert!(
+        matches!(err, IngestError::SourceTooLarge { format_id, .. } if format_id == "mf4"),
+        "the size is refused before the parse: {err}"
+    );
+    assert!(
+        err.to_string().contains("--metadata-only"),
+        "the refusal names the way out: {err}"
+    );
+
+    // A metadata-only run reads only the block headers, so the ceiling on holding the file does not
+    // stand in its way.
+    ingest(
+        &path,
+        &IngestOptions {
             metadata_only: true,
             ..capped(1)
         },
-    ] {
-        let err = ingest(&path, &options).expect_err("a file over the ceiling is refused");
-        assert!(
-            matches!(err, IngestError::SourceTooLarge { format_id, .. } if format_id == "mf4"),
-            "the size is refused before the parse, in both modes: {err}"
-        );
-        assert!(
-            !err.to_string().contains("--metadata-only"),
-            "an MF4 header-only run holds the file too, so it is not a way out: {err}"
-        );
-    }
+    )
+    .expect("a metadata-only run describes an MF4 of any size");
 }
 
 #[test]

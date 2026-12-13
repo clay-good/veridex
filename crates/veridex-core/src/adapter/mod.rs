@@ -184,10 +184,11 @@ pub const DEFAULT_MAX_DECOMPRESSION_RATIO: u64 = 100;
 /// The default ceiling on the size of one source file an ingest takes on.
 ///
 /// ASAM MF4 and a SQLite rosbag2 `.db3` are **random-access** containers: the block graph is a web
-/// of file offsets, and SQLite's b-tree walk seeks. Each is therefore read whole, by design — see the
-/// note in `rosbag2::read_shard`. MCAP and ROS 1 bags are not: they are streamed a record at a time
-/// (`mcap_stream`, `rosbag1::Walk::top_records`), so for it this ceiling bounds the work an ingest takes on rather than an
-/// allocation. Whole means the allocation is the
+/// of file offsets, and SQLite's b-tree walk seeks. A full read of each therefore holds the file
+/// whole, by design — see the note in `rosbag2::read_shard` — while a metadata-only MF4 holds only
+/// its metadata blocks (`mdf4::Image`). MCAP and ROS 1 bags are streamed a record at a time
+/// (`mcap_stream`, `rosbag1::Walk::top_records`), so for them this ceiling bounds the work an ingest
+/// takes on rather than an allocation. Whole means the allocation is the
 /// file's size, and a file far larger than the machine's memory does not fail with a verdict, it
 /// fails with the process: Rust aborts on a failed allocation, and the OOM killer does not wait for
 /// that. Either way the run dies with no report, no exit code anyone can act on, and no clue that

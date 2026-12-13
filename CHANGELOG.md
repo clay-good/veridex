@@ -297,6 +297,14 @@ change. Runs end-to-end: ingest → validate → score → report → sign.
   reader that hands over one byte per call, and requires the same messages. `--max-source-bytes`
   still applies to MCAP, now as a bound on work rather than on an allocation. MF4 and SQLite rosbag2
   shards are still read whole.
+- **`--metadata-only` describes an MF4 of any size.** It used to read the whole file even though it
+  reads no sample, so an MF4 over `--max-source-bytes` could not be described at all. The refusal named
+  no way out, because there was none. A metadata-only run now walks the block graph by seeks. It holds
+  the eight metadata block kinds the reader parses in full, and only the 24-byte header and the links
+  of every other block, so a gigabyte `##DT` costs 24 bytes. The size ceiling no longer applies to
+  it. A full read is still refused over the ceiling, and its error now points at `--metadata-only`.
+  A parity test describes every demo measurement from both the sparse image and the whole file and
+  requires the same result.
 - **ROS 1 bags are streamed too.** A `.bag` is read one top-level record (one chunk) at a time instead
   of whole, with every length prefix checked against the bytes left in the file before a buffer is
   allocated for it. A test cuts the demo bag at every byte offset of its first kilobyte, at a stride
