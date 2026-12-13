@@ -288,6 +288,16 @@ change. Runs end-to-end: ingest → validate → score → report → sign.
 
 ### Changed
 
+- **MCAP is now streamed, not read whole.** A `.mcap` file and a rosbag2 bag's `.mcap` shards are read a
+  record at a time through the `mcap` crate's `sans_io` reader, with the schema and channel rules
+  `MessageStream` applies, and the chunk-safety walk seeks past everything but Chunk records. What
+  stays resident is one chunk rather than the recording. On the real 1.1 GB Model 3 drive, peak memory
+  fell from 1.17 GB to 74 MB, with identical findings and an identical CDM and result hash, so existing
+  certificates still verify. A parity test reads every demo recording through both paths, including a
+  reader that hands over one byte per call, and requires the same messages. `--max-source-bytes`
+  still applies to MCAP, now as a bound on work rather than on an allocation. MF4, ROS 1 bags and SQLite
+  rosbag2 shards are still read whole.
+
 - **The docs gate now covers `veridex-demo`, which the README tells readers to run.** Two crates
   were gated and the third was not, and it had two ambiguous intra-doc links sitting in it
   (`[\`write\`]` resolves to both the function and the `write!` macro). Both builds — the private-items

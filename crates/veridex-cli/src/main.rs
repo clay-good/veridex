@@ -3701,7 +3701,7 @@ fn option_docs() -> Vec<OptionDoc> {
         doc("--profile <name>", "policy profile to run under: standard, strict, world-model-ready"),
         doc("--max-frames <n>", "ceiling on frames an ingest may materialize (0 = no limit)"),
         doc("--max-decompression-ratio <n>", "ceiling on compressed expansion, as a multiple of the file's size (0 = no limit)"),
-        doc("--max-source-bytes <n>", "ceiling on one file read whole into memory: MCAP, MF4, rosbag2 (0 = no limit)"),
+        doc("--max-source-bytes <n>", "ceiling on one source file: MF4, ROS bags, MCAP (0 = no limit)"),
         doc("--sample-episodes <n>", &format!("check only the first n episodes ({sampling_formats})")),
         doc("--sample-fraction <f>", "check a deterministic fraction of episodes, f in (0, 1]"),
         doc("--sample-seed <n>", "fix the --sample-fraction draw (default 0)"),

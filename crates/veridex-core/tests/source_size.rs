@@ -1,4 +1,4 @@
-//! The ceiling on one source file read whole into memory.
+//! The ceiling on one source file an ingest takes on.
 //!
 //! MCAP, ASAM MF4 and a rosbag2 `.db3` are random-access containers — the summary is at the end of
 //! the file, the block graph is a web of offsets, SQLite's b-tree walk seeks — so each is read whole

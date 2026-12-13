@@ -237,9 +237,6 @@ struct McapRecords {
     header: Option<mcap::records::Header>,
     metadata: Vec<mcap::records::Metadata>,
     attachments: Vec<(String, String)>, // (name, media_type)
-    /// Sum of every chunk's *declared* uncompressed size. Read from the chunk headers without
-    /// unpacking anything, so a decompression bomb can be refused before it costs memory.
-    declared_uncompressed_bytes: u64,
 }
 
 /// The MCAP opcode for a Chunk record.
@@ -262,7 +259,7 @@ const OP_CHUNK: u8 = 0x06;
 /// directly rather than through the reader, so the check cannot be skipped by a record the reader
 /// gives up on before reaching.
 ///
-/// The budget is charged **here**, per chunk, rather than from the sum `read_records` collects.
+/// The budget is charged **here**, per chunk, rather than from a sum the reader collected (as it was).
 /// That sum came from a reader whose loop stops at the first record it cannot parse, so every chunk
 /// after a malformed one was charged nothing at all while this walk — which reaches them, by
 /// design — went on to drain each up to its own self-declared size. One flipped magic byte in the
@@ -271,44 +268,54 @@ const OP_CHUNK: u8 = 0x06;
 /// 500 MB file buys roughly half an hour of CPU. Charging on this walk closes the gap, and the cap
 /// on each drain is the smaller of what the chunk declared and what the budget has left, so a
 /// corrupt stream is stopped by the bound rather than merely billed for it afterwards.
-pub(super) fn validate_chunks(
-    bytes: &[u8],
+///
+/// Read a record at a time, so the walk holds one chunk rather than the recording: only a Chunk
+/// record's payload is read, and every other record is seeked past. `file_len` is the source's full
+/// length, which every declared payload is framed against.
+pub(super) fn validate_chunks<R: std::io::Read + std::io::Seek>(
+    mut source: R,
+    file_len: u64,
     format_id: &'static str,
     budget: &mut super::DecompressionBudget,
 ) -> Result<(), IngestError> {
+    use std::io::SeekFrom;
     let refuse = |detail: String| IngestError::Parse {
         format_id,
         message: detail,
     };
+    let io = |e: std::io::Error| IngestError::Io(e.to_string());
     // Past the 8-byte magic, a record is `opcode: u8, data_len: u64le, data`.
-    let mut at = 8usize;
-    while at + 9 <= bytes.len() {
-        let opcode = bytes[at];
-        let len = u64::from_le_bytes(bytes[at + 1..at + 9].try_into().expect("9 bytes read"));
+    let mut at = 8u64;
+    while at.saturating_add(9) <= file_len {
+        let mut head = [0u8; 9];
+        source.seek(SeekFrom::Start(at)).map_err(io)?;
+        source.read_exact(&mut head).map_err(io)?;
+        let opcode = head[0];
+        let len = u64::from_le_bytes(head[1..9].try_into().expect("9 bytes read"));
         // A record claiming more bytes than the whole file holds cannot be read by anything, and
         // deferring it is not safe: the `mcap` reader's own framing arithmetic overflows on a
         // `u64::MAX` length and aborts the process, so a 17-byte hostile file killed the run before
         // any of Veridex's own guards were reached. Refused here, by name, while a merely truncated
         // record -- one whose length is plausible but runs off the end -- is still left to the
         // reader, which describes it better than this walk can.
-        if len > bytes.len() as u64 {
+        if len > file_len {
             return Err(refuse(format!(
-                "a record at byte {at} declares a {len}-byte payload, but the whole file is {} \
-                 bytes; its framing is corrupt",
-                bytes.len()
+                "a record at byte {at} declares a {len}-byte payload, but the whole file is \
+                 {file_len} bytes; its framing is corrupt"
             )));
         }
-        let len = len as usize;
-        // Checked, not `+`: `usize::try_from` always succeeds on a 64-bit target, so an absurd
-        // length overflowed the addition rather than being caught by the `get` below.
+        // Checked, not `+`, so an absurd length cannot overflow past the end-of-file test.
         let Some(end) = at.checked_add(9).and_then(|start| start.checked_add(len)) else {
             return Ok(());
         };
-        let Some(payload) = bytes.get(at + 9..end) else {
+        if end > file_len {
             return Ok(()); // Truncated: the reader reports it, and stops before this chunk.
-        };
+        }
         if opcode == OP_CHUNK {
-            validate_one_chunk(payload, &refuse, format_id, budget)?;
+            // Bounded by the file: `len` was framed against `file_len` above.
+            let mut payload = vec![0u8; len as usize];
+            source.read_exact(&mut payload).map_err(io)?;
+            validate_one_chunk(&payload, &refuse, format_id, budget)?;
         }
         at = end;
     }
@@ -443,33 +450,6 @@ fn drain(reader: impl std::io::Read, cap: u64) -> std::io::Result<(u64, Vec<u8>)
     Ok((n, out))
 }
 
-/// Read the header, Metadata records, and Attachment summaries in a single linear pass. Absent or
-/// malformed records are skipped, never fabricated (the pass stops at the first read error).
-fn read_records(bytes: &[u8]) -> McapRecords {
-    let mut out = McapRecords::default();
-    let Ok(reader) = mcap::read::LinearReader::new(bytes) else {
-        return out;
-    };
-    for rec in reader {
-        match rec {
-            Ok(mcap::records::Record::Header(h)) => out.header = Some(h),
-            Ok(mcap::records::Record::Metadata(m)) => out.metadata.push(m),
-            Ok(mcap::records::Record::Attachment { header, .. }) => {
-                out.attachments
-                    .push((header.name.clone(), header.media_type.clone()));
-            }
-            Ok(mcap::records::Record::Chunk { header, .. }) => {
-                out.declared_uncompressed_bytes = out
-                    .declared_uncompressed_bytes
-                    .saturating_add(header.uncompressed_size);
-            }
-            Ok(_) => {}
-            Err(_) => break,
-        }
-    }
-    out
-}
-
 impl Adapter for McapAdapter {
     fn format_id(&self) -> &'static str {
         "mcap"
@@ -520,22 +500,29 @@ impl Adapter for McapAdapter {
             return ingest_summary_only(path, read_summary(path)?);
         }
 
-        // Read whole: the summary is at the end, the chunk walk below indexes the file directly, and
-        // the reader seeks. So the file's size is the allocation, and one past what this ingest will
-        // hold is refused here rather than by the OOM killer — `--metadata-only` answers from the
-        // summary section at any size.
-        let bytes = super::read_source_whole(
-            path,
+        // Read a record at a time: the chunk walk and the message pass each hold one record — one
+        // chunk, decompressed — rather than the recording, so a 1.1 GB drive is no longer a 1.1 GB
+        // process. The size ceiling still applies: it bounds the work an ingest takes on, and
+        // `--metadata-only` answers from the summary section at any size.
+        let file_len = std::fs::metadata(path)
+            .map_err(|e| IngestError::Io(e.to_string()))?
+            .len();
+        super::check_source_size(
+            file_len,
             "mcap",
             options,
             "check it from its summary section with --metadata-only, which reads three seeks \
              rather than the file, or raise the ceiling with --max-source-bytes (0 removes it)",
         )?;
+        let open = || {
+            std::fs::File::open(path)
+                .map(std::io::BufReader::new)
+                .map_err(|e| IngestError::Io(e.to_string()))
+        };
 
         // Honest origin metadata: the header (library/profile), any producer-written Metadata
-        // records, and Attachment summaries.
-        let records = read_records(&bytes);
-        let header = records.header.clone();
+        // records, and Attachment summaries — collected by the message pass below as it meets them.
+        let mut records = McapRecords::default();
 
         // Chunks are decompressed on the way to messages, and the frame budget below counts frames,
         // not the bytes they arrive in: a 100 KB file can declare a gigabyte of chunk contents, and
@@ -545,12 +532,12 @@ impl Adapter for McapAdapter {
         // The two are charged against separate budgets of the same size rather than one shared
         // total, so an honest file is not charged twice for the same bytes.
         //
-        // The declared charge is taken inside `validate_chunks`, per chunk, because that walk reads
-        // the record framing directly and so reaches every chunk — including the ones behind a
-        // record `read_records` gave up on, which is exactly where a hostile file puts them.
-        let mut declared = super::DecompressionBudget::new(options, bytes.len() as u64);
-        validate_chunks(&bytes, "mcap", &mut declared)?;
-        let mut arrived = super::DecompressionBudget::new(options, bytes.len() as u64);
+        // The declared charge is taken inside `validate_chunks`, per chunk, because that walk
+        // reads the record framing directly and so reaches every chunk — including the ones behind a
+        // record the reader gives up on, which is exactly where a hostile file puts them.
+        let mut declared = super::DecompressionBudget::new(options, file_len);
+        validate_chunks(open()?, file_len, "mcap", &mut declared)?;
+        let mut arrived = super::DecompressionBudget::new(options, file_len);
 
         // Accumulate streams by topic (BTreeMap keeps a deterministic order before canonicalization).
         let mut streams: BTreeMap<String, StreamBuilder> = BTreeMap::new();
@@ -576,14 +563,35 @@ impl Adapter for McapAdapter {
         // can expand a 100 KB file into a gigabyte of payload, all of which gets hashed. The budget
         // bounds that work.
         let mut budget = super::FrameBudget::new(options);
-        for message in mcap::MessageStream::new(&bytes).map_err(|e| IngestError::Parse {
-            format_id: "mcap",
-            message: e.to_string(),
-        })? {
-            let message = message.map_err(|e| IngestError::Parse {
-                format_id: "mcap",
-                message: e.to_string(),
-            })?;
+        let mut reader = super::mcap_stream::McapFileReader::new(open()?);
+        loop {
+            use super::mcap_stream::{McapItem, McapReadError};
+            let item = match reader.next_item() {
+                Ok(Some(item)) => item,
+                Ok(None) => break,
+                Err(McapReadError::Io(e)) => return Err(IngestError::Io(e.to_string())),
+                Err(McapReadError::Mcap(e)) => {
+                    return Err(IngestError::Parse {
+                        format_id: "mcap",
+                        message: e.to_string(),
+                    })
+                }
+            };
+            let message = match item {
+                McapItem::Message(message) => message,
+                McapItem::Header(h) => {
+                    records.header = Some(h);
+                    continue;
+                }
+                McapItem::Metadata(m) => {
+                    records.metadata.push(m);
+                    continue;
+                }
+                McapItem::Attachment { name, media_type } => {
+                    records.attachments.push((name, media_type));
+                    continue;
+                }
+            };
 
             let topic = message.channel.topic.clone();
             let schema_name = message
@@ -789,7 +797,7 @@ impl Adapter for McapAdapter {
         if simulated_clock {
             elements.push(super::mcap::simulated_clock_element());
         }
-        if let Some(h) = &header {
+        if let Some(h) = &records.header {
             // The writing library (e.g. "mcap-rs 0.25") is recorded provenance about who produced
             // the file. Empty strings are treated as absent, never fabricated.
             if !h.library.trim().is_empty() {
@@ -1011,7 +1019,8 @@ impl Adapter for McapAdapter {
                     "message.data.len -> frame.value_ref.byte_len".into(),
                     "message.data -> frame.value_ref.content_hash (SHA-256)".into(),
                 ];
-                if header
+                if records
+                    .header
                     .as_ref()
                     .is_some_and(|h| !h.library.trim().is_empty())
                 {

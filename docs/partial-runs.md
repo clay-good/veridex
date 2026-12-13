@@ -11,11 +11,14 @@ memory, because the frame count is a product of two numbers the file itself cont
 **decompression budget** for compressed containers (MCAP chunks and LeRobot Parquet), capping
 expansion at 100x the file's own size with a 64 MiB floor — so a small file cannot unpack into a
 gigabyte, while a genuinely large log keeps a proportionate allowance. And a **source-size ceiling**
-(4 GiB by default) on one file read whole into memory: MCAP, ASAM MF4 and a rosbag2 `.db3` are
-random-access containers — the summary is at the end, the block graph is a web of offsets, SQLite
-seeks — so each is read whole by design, and a file past the ceiling is refused on `stat`, before the
-allocation. Without it the run does not fail with a verdict, it fails with the process: a failed
-allocation aborts, and the OOM killer does not wait for that. The refusal points at
+(4 GiB by default) on one source file. ASAM MF4, a ROS 1 `.bag` and a SQLite rosbag2 `.db3` are
+random-access containers — the block graph is a web of offsets, SQLite seeks — so each is read whole
+by design, and a file past the ceiling is refused on `stat`, before the allocation. Without it the
+run does not fail with a verdict, it fails with the process: a failed allocation aborts, and the OOM
+killer does not wait for that. **MCAP is streamed** — a `.mcap` file and a rosbag2 bag's `.mcap`
+shards are read a record at a time, so what stays resident is one chunk rather than the recording (a
+1.1 GB drive checks in about 75 MB) — and the ceiling still applies to it as a bound on the work one
+ingest takes on. The refusal points at
 `--metadata-only`, which reads any of those three from its headers at any size. Raise any of the
 three with `--max-frames <n>` / `--max-decompression-ratio <n>` / `--max-source-bytes <n>`, or remove
 one with `0`.

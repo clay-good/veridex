@@ -88,7 +88,10 @@ the build plan.
       in the verdict as `metadata_only` (and in its hash), every report prints it, and `certify` refuses
       it. An adapter must claim `Adapter::supports_metadata_only()` to be handed the option, so the six
       formats that keep their structure inside the container are refused by name, not silently degraded.
-      True streaming (never materializing the whole CDM) remains a follow-up;
+      **MCAP is streamed** (2026-12-13): a `.mcap` and a rosbag2 bag's `.mcap` shards are read a
+      record at a time (`adapter::mcap_stream`), so a 1.1 GB real drive checks in 74 MB rather than
+      1.17 GB, with an identical hash; MF4, ROS 1 bags and SQLite shards are still read whole, and
+      true streaming of the CDM itself (never materializing every frame) remains a follow-up;
       a remote source that is not a readable Hub manifest is **refused** by name rather than silently ignored.
 - [x] **Gate test:** the same logical dataset as LeRobot v3 and MCAP yields equivalent CDMs
       (`tests/lerobot_adapter.rs::same_logical_dataset_yields_equivalent_cdms_across_formats`).

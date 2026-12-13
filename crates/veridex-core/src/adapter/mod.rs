@@ -19,6 +19,7 @@ pub mod hdf5;
 pub mod kitti;
 pub mod lerobot;
 pub mod mcap;
+mod mcap_stream;
 pub mod mdf4;
 pub mod rlds;
 pub mod rosbag1;
@@ -180,11 +181,13 @@ pub const DEFAULT_MAX_FRAMES: u64 = 20_000_000;
 /// rarely clear 10x.
 pub const DEFAULT_MAX_DECOMPRESSION_RATIO: u64 = 100;
 
-/// The default ceiling on how many bytes of one source file an ingest will hold in memory at once.
+/// The default ceiling on the size of one source file an ingest takes on.
 ///
-/// MCAP, ASAM MF4 and a rosbag2 `.db3` are **random-access** containers: the summary lives at the
-/// end, the block graph is a web of file offsets, and SQLite's b-tree walk seeks. Each is therefore
-/// read whole, by design — see the note in `rosbag2::read_shard`. Whole means the allocation is the
+/// ASAM MF4, a ROS 1 bag and a SQLite rosbag2 `.db3` are **random-access** containers: the block
+/// graph is a web of file offsets, and SQLite's b-tree walk seeks. Each is therefore read whole, by
+/// design — see the note in `rosbag2::read_shard`. MCAP is not: it is streamed a record at a time
+/// (`mcap_stream`), so for it this ceiling bounds the work an ingest takes on rather than an
+/// allocation. Whole means the allocation is the
 /// file's size, and a file far larger than the machine's memory does not fail with a verdict, it
 /// fails with the process: Rust aborts on a failed allocation, and the OOM killer does not wait for
 /// that. Either way the run dies with no report, no exit code anyone can act on, and no clue that
@@ -214,7 +217,7 @@ pub struct IngestOptions {
     /// Ceiling on how far a compressed container may expand, as a multiple of the source's size;
     /// `None` removes the limit. Defaults to [`DEFAULT_MAX_DECOMPRESSION_RATIO`].
     pub max_decompression_ratio: Option<u64>,
-    /// Ceiling on the size of one source file an adapter reads whole into memory; `None` removes the
+    /// Ceiling on the size of one source file an adapter takes on; `None` removes the
     /// limit. Defaults to [`DEFAULT_MAX_SOURCE_BYTES`].
     pub max_source_bytes: Option<u64>,
     /// Asked, as the ingest charges its frame budget, whether to stop reading.
@@ -636,8 +639,8 @@ pub enum IngestError {
         frames_read: u64,
     },
 
-    /// One source file is larger than this ingest will read into memory at once.
-    #[error("{format_id}: the source is {size} bytes, over the {limit}-byte ceiling on one file read whole into memory — {hint}")]
+    /// One source file is larger than this ingest takes on.
+    #[error("{format_id}: the source is {size} bytes, over the {limit}-byte ceiling on one source file — {hint}")]
     SourceTooLarge {
         /// The recognizing adapter's format id.
         format_id: &'static str,

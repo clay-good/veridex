@@ -834,8 +834,8 @@ fn read_shard(
 /// the latched flag and every decoded AV header come out identical: which storage plugin a team
 /// picked must not change the verdict over the same recording.
 ///
-/// Read whole, and its chunks proved against their own declared sizes first, exactly as the MCAP
-/// adapter does — see [`super::mcap::validate_chunks`] for what that stops.
+/// Read a record at a time, and its chunks proved against their own declared sizes first, exactly
+/// as the MCAP adapter does — see [`super::mcap::validate_chunks`] for what that stops.
 fn read_mcap_shard(
     path: &Path,
     contents: &mut BagContents,
@@ -843,21 +843,37 @@ fn read_mcap_shard(
     bytes_budget: &mut super::DecompressionBudget,
     options: &IngestOptions,
 ) -> Result<(), IngestError> {
-    let bytes = super::read_source_whole(
-        path,
+    // Read a record at a time, as the MCAP adapter does: the shard is never resident whole.
+    let file_len = std::fs::metadata(path)
+        .map_err(|e| IngestError::Io(e.to_string()))?
+        .len();
+    super::check_source_size(
+        file_len,
         FORMAT,
         options,
         "check the bag from its metadata.yaml with --metadata-only, which opens no shard, or raise \
          the ceiling with --max-source-bytes (0 removes it)",
     )?;
-    let mut declared = super::DecompressionBudget::new(options, bytes.len() as u64);
-    super::mcap::validate_chunks(&bytes, FORMAT, &mut declared)?;
+    let open = || {
+        std::fs::File::open(path)
+            .map(std::io::BufReader::new)
+            .map_err(|e| IngestError::Io(e.to_string()))
+    };
+    let mut declared = super::DecompressionBudget::new(options, file_len);
+    super::mcap::validate_chunks(open()?, file_len, FORMAT, &mut declared)?;
 
-    let stream = mcap::MessageStream::new(&bytes)
-        .map_err(|e| parse_error(format!("{}: not a readable MCAP: {e}", display(path))))?;
-    for message in stream {
-        let message =
-            message.map_err(|e| parse_error(format!("{}: messages: {e}", display(path))))?;
+    let mut reader = super::mcap_stream::McapFileReader::new(open()?);
+    loop {
+        use super::mcap_stream::{McapItem, McapReadError};
+        let message = match reader.next_item() {
+            Ok(Some(McapItem::Message(message))) => message,
+            Ok(Some(_)) => continue,
+            Ok(None) => break,
+            Err(McapReadError::Io(e)) => return Err(IngestError::Io(e.to_string())),
+            Err(McapReadError::Mcap(e)) => {
+                return Err(parse_error(format!("{}: messages: {e}", display(path))))
+            }
+        };
         let topic = message.channel.topic.clone();
         let ros_type = message
             .channel
