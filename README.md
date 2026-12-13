@@ -380,6 +380,7 @@ pack.add_check(
 report = json.loads(veridex.check_with_packs("my-dataset/", [pack]))
 print(report["verdict"]["packs"])                    # [{'name': 'mylab', 'version': '1.0.0'}]
 catalog = json.loads(veridex.catalog_with_packs([pack]))  # the catalog that run executes, before it runs
+cert = veridex.certify("my-dataset/", secret_key_hex, packs=[pack])  # its certificate names the pack
 ```
 
 The callable is handed the CDM as a JSON string and returns findings. A pack is *added* to the

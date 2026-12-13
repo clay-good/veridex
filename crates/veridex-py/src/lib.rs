@@ -456,8 +456,14 @@ fn keygen() -> (String, String) {
 /// `timestamp` defaults to the current Unix time if omitted. `profile` names a readiness profile
 /// (e.g. `world-model-ready`), which applies the profile's tolerances and attaches the signed
 /// per-criterion `readiness` block — exactly as `veridex certify --profile` does.
+///
+/// `packs` loads check-packs beside the catalog, exactly as `veridex.check_with_packs` does, and the
+/// certificate names each one in `check_packs`: an offline reader cannot re-run Veridex to discover
+/// that "pass" was a pass under a catalog somebody extended. Without packs the certificate is the
+/// CLI's, byte for byte. A pack's checks still cannot sign — this function's key does.
 #[pyfunction]
-#[pyo3(signature = (path, secret_key_hex, timestamp=None, format=None, profile=None, config=None, attestation=None))]
+#[pyo3(signature = (path, secret_key_hex, timestamp=None, format=None, profile=None, config=None, attestation=None, packs=None))]
+#[allow(clippy::too_many_arguments)]
 fn certify(
     path: &str,
     secret_key_hex: &str,
@@ -466,7 +472,10 @@ fn certify(
     profile: Option<&str>,
     config: Option<&str>,
     attestation: Option<&str>,
+    packs: Option<Vec<PyRef<'_, PyCheckPack>>>,
 ) -> PyResult<String> {
+    // Refused before anything is read, the same way `check_with_packs` refuses them.
+    let packs = core_packs(packs.unwrap_or_default())?;
     let keypair = veridex_core::SigningKeypair::from_secret_hex(secret_key_hex)
         .ok_or_else(|| PyValueError::new_err("secret_key_hex is not a valid 32-byte hex key"))?;
     // An unknown profile name is an error, never a silently ignored argument that would produce a
@@ -498,7 +507,15 @@ fn certify(
         None => None,
         Some(document) => Some(applied_attestation(document, &ingested.dataset)?),
     };
-    let out = veridex_core::check_ingested(ingested, &run_config, applied.as_ref());
+    let out = veridex_core::pipeline::check_ingested_with_packs(
+        ingested,
+        &run_config,
+        applied.as_ref(),
+        veridex_core::RunControl::default(),
+        None,
+        packs,
+    )
+    .map_err(to_py_err)?;
     // The same refusal the CLI makes, made here too. `Certificate::certifiable` documents that both
     // front-ends call it; only the CLI did. Satisfied today because this function exposes no
     // sampling or metadata-only argument, so the ingest is always full — but the guard being absent
@@ -1363,7 +1380,7 @@ impl veridex_core::Check for PythonCheck {
 ///     run=lambda cdm: ([] if "gripper" in cdm else
 ///                      [{"code": "MYLAB.NO_GRIPPER", "message": "no gripper stream"}]),
 /// )
-/// report = veridex.check("dataset/", packs=[pack])
+/// report = veridex.check_with_packs("dataset/", [pack])
 /// ```
 ///
 /// The callable is handed the CDM as a **JSON string** and returns a list of

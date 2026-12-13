@@ -1004,6 +1004,53 @@ def test_the_catalog_a_pack_run_executes_is_listed_before_the_run():
     assert json.loads(veridex.catalog_with_packs([])) == plain
 
 
+def test_a_certificate_from_a_python_pack_run_names_the_pack(tmp_path):
+    """`certify(packs=...)` issues the certificate the spec promises: one that names its packs.
+
+    Without it, a lab whose house rule is a Python pack could check under it but only certify
+    without it. The pack's finding reaches the certificate through the ordinary verdict, and the
+    document still verifies against the dataset like any other.
+    """
+    dataset = _demo_dataset(tmp_path)
+    secret = "01" * 32
+    ts = "1700000000"
+    pack = veridex.CheckPack("mylab", "1.0.0")
+    pack.add_check(
+        id="mylab/house-rule",
+        title="A rule this lab applies",
+        run=lambda cdm: [{"code": "MYLAB.HOUSE_RULE", "message": "looked"}],
+        codes=["MYLAB.HOUSE_RULE"],
+        category="structural",
+        severity="info",
+    )
+    plain = json.loads(veridex.certify(str(dataset), secret, ts))
+    with_pack_doc = veridex.certify(str(dataset), secret, ts, packs=[pack])
+    with_pack = json.loads(with_pack_doc)
+
+    assert "check_packs" not in plain["certificate"], "no pack, no field: the CLI's bytes"
+    assert with_pack["certificate"]["check_packs"] == [{"name": "mylab", "version": "1.0.0"}]
+    executed = [c["check_id"] for c in with_pack["certificate"]["checks_run"]]
+    assert "mylab/house-rule" in executed, executed
+    assert json.loads(veridex.certify(str(dataset), secret, ts, packs=[])) == plain
+    # Same dataset, so it verifies; a different document, so a different signature.
+    assert json.loads(veridex.verify(with_pack_doc, str(dataset), allow_any_issuer=True))[
+        "verified"
+    ]
+    assert with_pack["signature"] != plain["signature"]
+
+    # Colliding packs are refused here too, before anything is signed.
+    twin = veridex.CheckPack("mylab", "2.0.0")
+    twin.add_check(
+        id="mylab/other", title="x", run=lambda cdm: [], codes=["MYLAB.X"], category="structural"
+    )
+    try:
+        veridex.certify(str(dataset), secret, ts, packs=[pack, twin])
+    except ValueError as e:
+        assert "already registered" in str(e), str(e)
+    else:
+        raise AssertionError("colliding packs must be refused before signing")
+
+
 def test_colliding_python_packs_are_refused_not_a_panic(tmp_path):
     """Two packs under one namespace raise ValueError from both entry points, never a PanicException.
 

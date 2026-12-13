@@ -40,7 +40,9 @@ SHALL be discoverable, and breaking changes SHALL only occur on a major version.
      returns something else, or emits a code it did not declare is recorded as **errored**, so the
      run continues and the verdict says the check failed to run rather than that it found nothing,
      which is the one outcome a plugin surface must never have. `veridex.catalog_with_packs(packs)`
-     lists what that run executes before it runs, each pack's checks naming their pack; both build
+     lists what that run executes before it runs, each pack's checks naming their pack, and
+     `veridex.certify(..., packs=[...])` issues the certificate that names them in `check_packs`; all
+     three build
      their engine through `veridex_core::checks::engine_with_packs`, which refuses colliding packs —
      one id twice, or two packs under one namespace — by name rather than panicking.
 

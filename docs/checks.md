@@ -650,6 +650,7 @@ pack.add_check(
 )
 report = veridex.check_with_packs("my-dataset/", [pack])
 catalog = veridex.catalog_with_packs([pack])   # what that run executes, listed before it runs
+cert = veridex.certify("my-dataset/", secret_key_hex, packs=[pack])  # names the pack in check_packs
 ```
 
 `catalog_with_packs` is the catalog that run would execute: every built-in entry exactly as

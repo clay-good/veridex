@@ -10,6 +10,14 @@ change. Runs end-to-end: ingest → validate → score → report → sign.
 
 ### Added
 
+- **A Python pack run can be certified, and the certificate names the pack.** `veridex.certify`
+  takes `packs=[...]`, run through the same pipeline call as `check_with_packs`, and the signed
+  document lists each pack in `check_packs`, as the Rust certificate always could. Before this, a lab
+  whose house rule was a Python pack could check under it but only certify without it. Without
+  packs the certificate is unchanged, byte for byte with the CLI's. The `CheckPack` docstring also
+  told users to call `veridex.check(..., packs=[pack])`, which raises `TypeError`; it now shows
+  `check_with_packs`.
+
 - **The catalog a pack-extended run executes is listed before the run, and colliding packs are
   refused rather than crashing it.** `veridex.catalog_with_packs(packs)` returns every built-in
   check exactly as `veridex checks --json` does, then each pack's checks carrying a
