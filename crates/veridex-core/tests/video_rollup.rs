@@ -55,6 +55,7 @@ fn video_stream(rows: usize, media: Media) -> Stream {
         observed_sequence: None,
         observed_fix_availability: None,
         observed_gnss_travel: None,
+        observed_imu_rotation: None,
         media: Some(media),
         frame_id: None,
         frames: frames(rows),

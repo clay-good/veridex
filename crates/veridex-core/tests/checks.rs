@@ -53,6 +53,7 @@ fn stream(name: &str, clock: &str, rate: Option<f64>, ts: &[i64]) -> Stream {
         observed_sequence: None,
         observed_fix_availability: None,
         observed_gnss_travel: None,
+        observed_imu_rotation: None,
         media: None,
         frame_id: None,
         frames: frames_at(ts),
@@ -366,6 +367,7 @@ fn stream_hashed(name: &str, clock: &str, ts: &[i64], contents: &[u8]) -> Stream
         observed_sequence: None,
         observed_fix_availability: None,
         observed_gnss_travel: None,
+        observed_imu_rotation: None,
         media: None,
         frame_id: None,
         frames,
@@ -464,6 +466,7 @@ fn stream_with_content(name: &str, modality: Modality, contents: &[u8]) -> Strea
         observed_sequence: None,
         observed_fix_availability: None,
         observed_gnss_travel: None,
+        observed_imu_rotation: None,
         media: None,
         frame_id: None,
         frames,
@@ -550,6 +553,7 @@ fn shaped(name: &str, dtype: Option<&str>, shape: Option<Vec<u64>>, ts: &[i64]) 
         observed_sequence: None,
         observed_fix_availability: None,
         observed_gnss_travel: None,
+        observed_imu_rotation: None,
         media: None,
         frame_id: None,
         dim_names: None,
@@ -1753,7 +1757,7 @@ fn default_engine_runs_all_families_end_to_end() {
         .findings
         .iter()
         .any(|f| f.code == "TEMPORAL.CLOCK_SKEW"));
-    assert_eq!(verdict.executed_checks.len(), 55);
+    assert_eq!(verdict.executed_checks.len(), 56);
 }
 
 #[test]
@@ -4182,6 +4186,7 @@ fn a_bus_only_measurement_is_not_treated_as_a_sensor_rig() {
                 observed_sequence: None,
                 observed_fix_availability: None,
                 observed_gnss_travel: None,
+                observed_imu_rotation: None,
                 media: None,
                 frame_id: None,
             })
@@ -4273,6 +4278,7 @@ fn one_shared_timeline_reports_once_and_an_event_driven_signal_is_not_called_inc
         observed_sequence: None,
         observed_fix_availability: None,
         observed_gnss_travel: None,
+        observed_imu_rotation: None,
         media: None,
         frame_id: None,
     };
@@ -9387,4 +9393,126 @@ fn a_receiver_with_nothing_to_compare_against_is_an_abstention_not_agreement() {
     assert!(f[0]
         .message
         .contains("the ego trajectory does not cover both ends of any window"));
+}
+
+/// An IMU whose windows say the vehicle turned `imu_rad` in each 10 s, beside an ego trajectory
+/// yawing at `odom_radps` for 30 s, sampled every 100 ms.
+fn imu_beside_odometry(imu_rad: &[f64], odom_radps: Option<f64>) -> Dataset {
+    use veridex_core::cdm::{EgoPose, Pose, RotationWindow};
+    let mut imu = stream("/imu/data", "wall", None, &[0, 30_000_000_000]);
+    imu.modality = Modality::Imu;
+    imu.observed_imu_rotation = Some(
+        imu_rad
+            .iter()
+            .enumerate()
+            .map(|(i, r)| RotationWindow {
+                start_ts: i as i64 * 10_000_000_000,
+                end_ts: i as i64 * 10_000_000_000 + 9_900_000_000,
+                rotation_rad: *r,
+                samples: 100,
+            })
+            .collect(),
+    );
+    let mut ep = episode(0, vec![imu]);
+    ep.ego_poses = odom_radps.map(|w| {
+        (0..=300)
+            .map(|k| {
+                let ts = k * 100_000_000;
+                let half = w * ts as f64 / 1e9 / 2.0;
+                EgoPose {
+                    ts,
+                    pose: Pose {
+                        translation: [0.0, 0.0, 0.0],
+                        rotation: [0.0, 0.0, half.sin(), half.cos()],
+                    },
+                }
+            })
+            .collect()
+    });
+    dataset(vec![ep])
+}
+
+#[test]
+fn a_stuck_gyro_disagrees_with_a_turning_odometry_and_a_matching_one_does_not() {
+    // The odometry yaws at 0.2 rad/s: 1.98 rad in each 9.9 s window.
+    let agree = autonomy::ImuOdometryAgreement.run(&imu_beside_odometry(&[1.98, 1.98], Some(0.2)));
+    assert!(agree.is_empty(), "{agree:#?}");
+
+    // A gyro stuck at zero says the vehicle never turned — smooth, finite, in range.
+    let f = autonomy::ImuOdometryAgreement.run(&imu_beside_odometry(&[0.0, 0.0], Some(0.2)));
+    assert_eq!(f.len(), 1, "{f:#?}");
+    assert_eq!(f[0].code, "AUTONOMY.IMU_ODOMETRY_DISAGREE");
+    assert_eq!(f[0].severity, Severity::Warning);
+    assert!(
+        f[0].message.contains("in 2 of 2 compared window(s)")
+            && f[0].message.contains("IMU 0.0°, odometry 113.4°"),
+        "{}",
+        f[0].message
+    );
+}
+
+#[test]
+fn imu_odometry_disagreement_is_judged_against_the_larger_of_its_two_tolerances() {
+    // A straight drive: the 0.3 rad floor is the bound.
+    let straight = |imu: f64| {
+        autonomy::ImuOdometryAgreement
+            .run(&imu_beside_odometry(&[imu], Some(0.0)))
+            .len()
+    };
+    assert_eq!(straight(0.3), 0, "exactly 0.3 rad is gyro bias");
+    assert_eq!(straight(0.31), 1, "past it is not");
+    // A sustained turn: a quarter of the larger rotation is the bound. Odometry 2.0 rad/s turns
+    // 19.8 rad; an IMU at 26.4 differs by 6.6, exactly a quarter of 26.4.
+    let turning = |imu: f64| {
+        autonomy::ImuOdometryAgreement
+            .run(&imu_beside_odometry(&[imu], Some(2.0)))
+            .len()
+    };
+    assert_eq!(turning(26.39), 0, "inside a quarter of the larger");
+    assert_eq!(turning(26.5), 1, "past it is not");
+}
+
+#[test]
+fn an_imu_with_nothing_to_compare_against_is_an_abstention_not_agreement() {
+    let f = autonomy::ImuOdometryAgreement.run(&imu_beside_odometry(&[0.5], None));
+    assert_eq!(f.len(), 1, "{f:#?}");
+    assert_eq!(f[0].code, "AUTONOMY.IMU_ODOMETRY_UNCOMPARED");
+    assert_eq!(f[0].severity, Severity::Info);
+    assert!(f[0].message.contains("the episode has no ego trajectory"));
+
+    let mut d = imu_beside_odometry(&[], Some(0.0));
+    d.episodes[0].streams[0].observed_imu_rotation = None;
+    let f = autonomy::ImuOdometryAgreement.run(&d);
+    assert!(
+        f[0].message
+            .contains("no angular velocity was decoded from it"),
+        "{f:#?}"
+    );
+
+    let mut d = imu_beside_odometry(&[0.1], Some(0.0));
+    d.episodes[0].streams[0]
+        .observed_imu_rotation
+        .as_mut()
+        .unwrap()[0]
+        .end_ts = 499_999_999;
+    let f = autonomy::ImuOdometryAgreement.run(&d);
+    assert!(
+        f[0].message
+            .contains("no stretch of samples spans half a second"),
+        "{f:#?}"
+    );
+
+    let mut d = imu_beside_odometry(&[0.1], Some(0.0));
+    let w = &mut d.episodes[0].streams[0]
+        .observed_imu_rotation
+        .as_mut()
+        .unwrap()[0];
+    w.start_ts = 40_000_000_000;
+    w.end_ts = 49_900_000_000;
+    let f = autonomy::ImuOdometryAgreement.run(&d);
+    assert!(
+        f[0].message
+            .contains("the ego trajectory does not cover any window"),
+        "{f:#?}"
+    );
 }

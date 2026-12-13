@@ -47,6 +47,7 @@ fn stream(name: &str, ts: &[i64]) -> Stream {
         observed_sequence: None,
         observed_fix_availability: None,
         observed_gnss_travel: None,
+        observed_imu_rotation: None,
         media: None,
         frame_id: None,
         frames: ts

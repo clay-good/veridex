@@ -10,6 +10,18 @@ change. Runs end-to-end: ingest → validate → score → report → sign.
 
 ### Added
 
+- **`autonomy.imu-odometry-agreement`: the IMU and the ego odometry must agree on how far the vehicle
+  turned.** The decoder summarizes each IMU into 10 s windows of rotation, its angular speed
+  integrated over time (`Stream::observed_imu_rotation`). By magnitude, so how the IMU is mounted does
+  not matter, and built from `*`, `+` and `sqrt` alone so the hashed value is the same on every
+  machine. The check compares each window with the rotation the odometry's orientation went through
+  over the same stretch, and flags a gap above both 0.3 rad and a quarter of the larger
+  (`AUTONOMY.IMU_ODOMETRY_DISAGREE`, warning). An IMU it could not compare is
+  `AUTONOMY.IMU_ODOMETRY_UNCOMPARED`, with the reason. It is the 16th `world-model-ready` criterion.
+  A new demo variant, `av-railed-gyro`, pins the gyro at its 250 °/s full scale while the vehicle
+  drives straight: every other check passes it, and this one reads IMU 175° against odometry 0°.
+  `CANONICAL_VERSION` 24 → 25.
+
 - **`autonomy.gnss-odometry-agreement`: the satellite receiver and the ego odometry must agree on how
   far the vehicle moved.** Every other check reads one source at a time, and each can be
   self-consistent and wrong: an odometry with a misconfigured wheel radius is smooth and plausible at

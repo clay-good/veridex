@@ -864,6 +864,7 @@ fn ingest_drive(path: &Path, options: &IngestOptions) -> Result<Ingested, Ingest
             observed_sequence: None,
             observed_fix_availability: (fix.message_count > 0).then_some(fix),
             observed_gnss_travel: None,
+            observed_imu_rotation: None,
             media: None,
             // The sensor directory is the coordinate frame the calibration relates, so a sensor's
             // own name is the frame the spatial checks resolve it through.
@@ -910,6 +911,7 @@ fn ingest_drive(path: &Path, options: &IngestOptions) -> Result<Ingested, Ingest
                     // once, on the stream that carries the position.
                     observed_fix_availability: None,
                     observed_gnss_travel: None,
+                    observed_imu_rotation: None,
                     media: None,
                     frame_id: Some(OXTS_FRAME.to_string()),
                 });

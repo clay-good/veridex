@@ -139,7 +139,9 @@ use crate::cdm::{
 /// moved in each window. `AUTONOMY.GNSS_ODOMETRY_DISAGREE` fails a stream on it, and a receiver
 /// whose positions describe a different drive from the odometry's agrees with it on schema, cadence,
 /// fix status and span. Same rule again.
-pub const CANONICAL_VERSION: u32 = 24;
+/// v25 binds each stream's `observed_imu_rotation` — how far its IMU said the vehicle turned in each
+/// window. `AUTONOMY.IMU_ODOMETRY_DISAGREE` fails a stream on it. Same rule again.
+pub const CANONICAL_VERSION: u32 = 25;
 
 const DOMAIN: &[u8] = b"veridex.cdm.v1\0";
 
@@ -546,6 +548,16 @@ impl Stream {
                 e.i64(w.end_ts);
                 e.f64(w.displacement_m);
                 e.u64(w.fixes);
+            });
+        });
+        // How far the IMU said the vehicle turned, per window. Bound because
+        // `autonomy.imu-odometry-agreement` fails a stream on it; a sequence in arrival order.
+        e.opt(&self.observed_imu_rotation, |e, windows| {
+            e.seq(windows, |e, w| {
+                e.i64(w.start_ts);
+                e.i64(w.end_ts);
+                e.f64(w.rotation_rad);
+                e.u64(w.samples);
             });
         });
         // The sensor's coordinate frame. Bound because `autonomy.sensor-frame-resolution` fails a

@@ -2196,6 +2196,7 @@ fn declare_channel_group(
             observed_sequence: None,
             observed_fix_availability: None,
             observed_gnss_travel: None,
+            observed_imu_rotation: None,
             media: None,
             frame_id: None,
         });
@@ -2471,6 +2472,7 @@ fn decode_channel_group(
             observed_sequence: None,
             observed_fix_availability: None,
             observed_gnss_travel: None,
+            observed_imu_rotation: None,
             // MF4 channels declare no coordinate frame.
             media: None,
             frame_id: None,

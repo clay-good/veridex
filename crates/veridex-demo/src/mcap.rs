@@ -140,7 +140,12 @@
 //!   `AUTONOMY.BIG_ENDIAN_PAYLOAD` is the only thing that reports the one field saying how the blob
 //!   must be read.
 //!
-//! Usage: `cargo run -p veridex-demo --example make_demo_mcap -- <output.mcap> [skew|clean|stuck|late-start|av|av-miscalibrated|av-ambiguous-tf|av-dead-lidar|av-dead-camera|av-ego-jump|av-null-island|av-truncated-lidar|av-corrupt-bodies|av-split-rig|av-unstamped|av-uncalibrated-camera|av-lossy-camera|av-no-fix|av-mislabelled-cloud|av-sick-lidar|av-simulated|av-big-endian]`
+//! - `av-railed-gyro` — the same rig whose gyro is pinned at its ±250 °/s full scale about the yaw
+//!   axis while the vehicle drives straight. Every value is finite, in range and on cadence, so the
+//!   IMU reads as a sensor reporting a hard turn; only the odometry's orientation, which never
+//!   changes, says the vehicle did not turn → `AUTONOMY.IMU_ODOMETRY_DISAGREE`.
+//!
+//! Usage: `cargo run -p veridex-demo --example make_demo_mcap -- <output.mcap> [skew|clean|stuck|late-start|av|av-miscalibrated|av-ambiguous-tf|av-dead-lidar|av-dead-camera|av-ego-jump|av-null-island|av-truncated-lidar|av-corrupt-bodies|av-split-rig|av-unstamped|av-uncalibrated-camera|av-lossy-camera|av-no-fix|av-mislabelled-cloud|av-sick-lidar|av-simulated|av-big-endian|av-railed-gyro]`
 
 use std::collections::BTreeMap;
 use std::io::Cursor;
@@ -172,6 +177,7 @@ pub const VARIANTS: &[&str] = &[
     "av-sick-lidar",
     "av-simulated",
     "av-big-endian",
+    "av-railed-gyro",
 ];
 
 /// Write the demo MCAP recording to `path`, replacing anything already there.
@@ -239,6 +245,9 @@ pub fn write(path: &Path, variant: &str) -> Result<(), DemoError> {
     // `av-big-endian` is the same rig whose LiDAR declares big-endian point records: the one field
     // that says how the packed blob must be read, which almost nothing reads.
     let big_endian = variant == "av-big-endian";
+    // `av-railed-gyro` is the same rig whose gyro is pinned at its full-scale rate about one axis
+    // while the vehicle drives straight.
+    let railed_gyro = variant == "av-railed-gyro";
     let av = variant == "av"
         || miscalibrated
         || ambiguous_tf
@@ -256,7 +265,8 @@ pub fn write(path: &Path, variant: &str) -> Result<(), DemoError> {
         || mislabelled_cloud
         || sick_lidar
         || simulated
-        || big_endian;
+        || big_endian
+        || railed_gyro;
 
     let mut buf = Vec::new();
     {
@@ -283,6 +293,7 @@ pub fn write(path: &Path, variant: &str) -> Result<(), DemoError> {
                     sick_lidar,
                     simulated,
                     big_endian,
+                    railed_gyro,
                 },
             );
         } else {
@@ -501,6 +512,7 @@ struct RigFaults {
     sick_lidar: bool,
     simulated: bool,
     big_endian: bool,
+    railed_gyro: bool,
 }
 
 /// sensor spans ~1.0 s from a shared start except the IMU, whose span is deliberately cut to ~0.70 s
@@ -525,6 +537,7 @@ fn write_av_rig<W: std::io::Write + std::io::Seek>(w: &mut mcap::Writer<W>, faul
         sick_lidar,
         simulated,
         big_endian,
+        railed_gyro,
     } = faults;
     // (schema, topic, message count, inter-message interval ns, coordinate frame). The IMU runs the
     // same 100 msg count as a healthy 100 Hz sensor but at a compressed 7 ms interval, so it finishes
@@ -782,7 +795,7 @@ fn write_av_rig<W: std::io::Write + std::io::Seek>(w: &mut mcap::Writer<W>, faul
                 // the rig's IMU fingerprinted and every statistical check abstaining on it — on the
                 // very sensor this demo exists to show drifting.
                 let phase = i as f64 * (*interval as f64 / 1e9);
-                let mut body = imu_body(phase, stamp);
+                let mut body = imu_body(phase, stamp, railed_gyro);
                 // Half the body, for the reason given on the GNSS branch above.
                 if corrupt_bodies && i % 5 != 0 {
                     body.truncate(body.len() / 2);
@@ -870,7 +883,10 @@ pub(crate) fn wave(t: f64) -> f64 {
 /// A real CDR `sensor_msgs/msg/Imu` body: `Header`, then orientation, angular velocity and linear
 /// acceleration, each followed by its nine-element covariance. A leading `-1` in a covariance is
 /// ROS's "not provided"; these are zero, so every value is measured.
-fn imu_body(phase: f64, stamp_ns: u64) -> Vec<u8> {
+///
+/// `railed` pins the yaw rate at 4.363 rad/s — a ±250 °/s gyro's full scale — which is what a
+/// saturated or shorted axis reports, smoothly and finitely, while the vehicle drives straight.
+fn imu_body(phase: f64, stamp_ns: u64, railed: bool) -> Vec<u8> {
     let mut buf: Vec<u8> = vec![0x00, 0x01, 0x00, 0x00]; // encapsulation: CDR_LE
     let align = |buf: &mut Vec<u8>, n: usize| {
         while (buf.len() - 4) % n != 0 {
@@ -899,7 +915,8 @@ fn imu_body(phase: f64, stamp_ns: u64) -> Vec<u8> {
         }
     };
     group(&[0.0, 0.0, 0.0, 1.0], &mut buf);
-    group(&[0.0, 0.0, 0.02 * wave(phase)], &mut buf);
+    let yaw_rate = if railed { 4.363 } else { 0.02 * wave(phase) };
+    group(&[0.0, 0.0, yaw_rate], &mut buf);
     group(&[0.1 * wave(phase + 0.25), 0.0, 9.81], &mut buf);
     buf
 }

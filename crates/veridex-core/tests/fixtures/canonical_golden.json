@@ -170,6 +170,14 @@
             "message_count": 120,
             "unfixed": 84
           },
+          "observed_imu_rotation": [
+            {
+              "start_ts": 0,
+              "end_ts": 9990000000,
+              "rotation_rad": 1.5625,
+              "samples": 1000
+            }
+          ],
           "observed_gnss_travel": [
             {
               "start_ts": 0,

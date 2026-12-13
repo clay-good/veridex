@@ -381,6 +381,80 @@ impl FixAvailabilityAccum {
     }
 }
 
+/// Summarizes an IMU's angular speed into per-window rotation — see
+/// [`crate::cdm::RotationWindow`]. One entry per window holding a sample, so the output is bounded by
+/// the message count the frame budget already bounds.
+#[derive(Debug, Default, Clone)]
+pub struct ImuRotationAccum {
+    /// The first sample's timestamp, which windows are counted from.
+    anchor: Option<i64>,
+    /// The previous sample `(ts, angular speed)`, for the trapezoid to the next one.
+    previous: Option<(i64, f64)>,
+    /// The open window: its index, first and last timestamp, rotation so far, and sample count.
+    open: Option<(i64, i64, i64, f64, u64)>,
+    windows: Vec<crate::cdm::RotationWindow>,
+}
+
+impl ImuRotationAccum {
+    /// Window length, matching [`GnssTravelAccum::WINDOW_NS`].
+    pub const WINDOW_NS: i64 = GnssTravelAccum::WINDOW_NS;
+    /// An interval longer than this is a silence, not a stretch to integrate across.
+    pub const MAX_STEP_NS: i64 = 1_000_000_000;
+
+    /// Fold in one decoded `Imu` at `ts`: its values in [`IMU_DIM_NAMES`] order. A message whose
+    /// angular velocity is absent (covariance `-1`) or non-finite turns nothing and breaks the
+    /// trapezoid, so no interval is integrated across it.
+    pub fn observe(&mut self, ts: i64, values: &[Option<f64>]) {
+        let (Some(Some(x)), Some(Some(y)), Some(Some(z))) =
+            (values.get(4), values.get(5), values.get(6))
+        else {
+            self.previous = None;
+            return;
+        };
+        let speed = (x * x + y * y + z * z).sqrt();
+        if !speed.is_finite() {
+            self.previous = None;
+            return;
+        }
+        let anchor = *self.anchor.get_or_insert(ts);
+        let index = ts.saturating_sub(anchor).div_euclid(Self::WINDOW_NS);
+        match &mut self.open {
+            Some((open, _, last, rotation, samples)) if *open == index && ts >= *last => {
+                if let Some((prev_ts, prev_speed)) = self.previous {
+                    let dt = ts - prev_ts;
+                    if dt <= Self::MAX_STEP_NS {
+                        *rotation += (prev_speed + speed) * 0.5 * (dt as f64 / 1e9);
+                    }
+                }
+                *last = ts;
+                *samples += 1;
+            }
+            _ => {
+                self.close();
+                self.open = Some((index, ts, ts, 0.0, 1));
+            }
+        }
+        self.previous = Some((ts, speed));
+    }
+
+    fn close(&mut self) {
+        if let Some((_, start_ts, end_ts, rotation_rad, samples)) = self.open.take() {
+            self.windows.push(crate::cdm::RotationWindow {
+                start_ts,
+                end_ts,
+                rotation_rad,
+                samples,
+            });
+        }
+    }
+
+    /// The windows, or `None` for a stream that carried no usable angular velocity.
+    pub fn finish(mut self) -> Option<Vec<crate::cdm::RotationWindow>> {
+        self.close();
+        (!self.windows.is_empty()).then_some(self.windows)
+    }
+}
+
 /// A fix held while its window is open: `(ts, lat, lon)`.
 type TimedFix = (i64, f64, f64);
 

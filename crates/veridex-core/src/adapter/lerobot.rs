@@ -1222,6 +1222,7 @@ fn ingest_metadata_only(
                     observed_sequence: None,
                     observed_fix_availability: None,
                     observed_gnss_travel: None,
+                    observed_imu_rotation: None,
                     frame_id: None,
                 })
                 .collect(),
@@ -1984,6 +1985,7 @@ impl Adapter for LeRobotAdapter {
                         observed_sequence: None,
                         observed_fix_availability: None,
                         observed_gnss_travel: None,
+                        observed_imu_rotation: None,
                         // LeRobot declares no sensor coordinate frames (it is not a spatially-calibrated rig).
                         frame_id: None,
                     })

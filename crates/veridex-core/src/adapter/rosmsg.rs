@@ -33,6 +33,8 @@ pub(crate) struct BodyTargets<'a> {
     pub fix_availability: &'a mut super::cdr::FixAvailabilityAccum,
     /// Per-window travel from the same `NavSatFix` bodies — distances, never positions.
     pub gnss_travel: &'a mut super::cdr::GnssTravelAccum,
+    /// Per-window rotation from the same stream's `Imu` bodies.
+    pub imu_rotation: &'a mut super::cdr::ImuRotationAccum,
     pub values: &'a mut super::stats::StreamValues,
     pub ego_poses: &'a mut Vec<EgoPose>,
     /// The body frame the trajectory is of; the first message that names one settles it.
@@ -233,6 +235,7 @@ pub(crate) fn decode_body(
         // measurement. Slots a `-1` covariance declares absent are held out, not read as zeros.
         match super::cdr::decode_imu_values(data, enc) {
             Some(values) => {
+                t.imu_rotation.observe(ts, &values);
                 t.values.push_fixed(&values, &super::cdr::IMU_DIM_NAMES);
                 Some(true)
             }
@@ -374,6 +377,7 @@ mod tests {
         byte_order: super::super::cdr::ByteOrderAccum,
         fix_availability: super::super::cdr::FixAvailabilityAccum,
         gnss_travel: super::super::cdr::GnssTravelAccum,
+        imu_rotation: super::super::cdr::ImuRotationAccum,
         values: super::super::stats::StreamValues,
         ego_poses: Vec<EgoPose>,
         ego_frame: Option<String>,
@@ -393,6 +397,7 @@ mod tests {
                     byte_order: &mut self.byte_order,
                     fix_availability: &mut self.fix_availability,
                     gnss_travel: &mut self.gnss_travel,
+                    imu_rotation: &mut self.imu_rotation,
                     values: &mut self.values,
                     ego_poses: &mut self.ego_poses,
                     ego_frame: &mut self.ego_frame,

@@ -172,8 +172,10 @@ No code until this change is approved; this is the build plan.
       (distance/elapsed) exceeds a plausible max (default 100 m/s), reading the CDR-decoded
       `Episode.ego_poses`. Runs end-to-end on a teleporting Odometry MCAP + unit tests. GNSS/odometry
       agreement is now built (2026-12-13) as `autonomy.gnss-odometry-agreement`, from per-window
-      travel summaries that never store a coordinate (the privacy choice made for it). IMU
-      cross-agreement remains a follow-up: it needs integration, not a distance comparison.
+      travel summaries that never store a coordinate (the privacy choice made for it). IMU/odometry
+      agreement is built too, as `autonomy.imu-odometry-agreement`: the gyro's integrated angular
+      speed per window against the odometry's orientation change, by magnitude so the IMU's mounting
+      does not matter; `av-railed-gyro` proves it end to end.
 - [~] `AUTONOMY.SEQUENCE_COMPLETE` — per-tick sensor completeness + frame-drop tolerance. Implemented
       as an aggregate frame-drop check: per rig sensor, observed frame count vs the count its median
       inter-frame cadence implies over its active span, flagged beyond `max_drop_fraction` (default

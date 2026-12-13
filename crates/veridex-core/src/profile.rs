@@ -165,6 +165,10 @@ const WORLD_MODEL_READY_CRITERIA: &[(&str, &str)] = &[
         "the satellite receiver and the ego odometry agree on how far the vehicle moved",
     ),
     (
+        "autonomy.imu-odometry-agreement",
+        "the IMU and the ego odometry agree on how far the vehicle turned",
+    ),
+    (
         "autonomy.point-cloud-density",
         "every point-cloud sensor actually recorded points",
     ),

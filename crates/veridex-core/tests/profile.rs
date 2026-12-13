@@ -94,6 +94,15 @@ fn sensor_in_frame(name: &str, modality: Modality, ts: &[i64], frame_id: Option<
                 fixes: ts.len() as u64,
             }]
         }),
+        // The crawl drives straight, so the IMU turns as little as the odometry does.
+        observed_imu_rotation: (modality == Modality::Imu && ts.len() > 1).then(|| {
+            vec![veridex_core::cdm::RotationWindow {
+                start_ts: ts[0],
+                end_ts: ts[ts.len() - 1],
+                rotation_rad: 0.0,
+                samples: ts.len() as u64,
+            }]
+        }),
         latched: None,
         declared_range: None,
         point_fields: None,
@@ -260,7 +269,7 @@ fn a_healthy_rig_is_world_model_ready() {
     let r = ReadinessReport::evaluate(&p, &v, &d);
     assert!(r.applicable, "a rig is applicable");
     assert!(r.ready, "a healthy rig should be ready: {:?}", r.criteria);
-    assert_eq!(r.criteria.len(), 15);
+    assert_eq!(r.criteria.len(), 16);
     assert!(r.criteria.iter().all(|c| c.passed));
 }
 
@@ -359,7 +368,7 @@ fn a_readiness_certificate_verifies_offline_and_reports_every_criterion() {
     assert_eq!(doc["verified"], true);
     assert_eq!(doc["readiness"]["ready"], true);
     assert_eq!(doc["readiness"]["profile"], "world-model-ready");
-    assert_eq!(doc["readiness"]["criteria"].as_array().unwrap().len(), 15);
+    assert_eq!(doc["readiness"]["criteria"].as_array().unwrap().len(), 16);
     assert_eq!(doc["cdm_content_hash"], signed.certificate.cdm_content_hash);
 }
 

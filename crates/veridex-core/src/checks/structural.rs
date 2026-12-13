@@ -2036,6 +2036,7 @@ mod tests {
             observed_sequence: None,
             observed_fix_availability: None,
             observed_gnss_travel: None,
+            observed_imu_rotation: None,
             media: None,
             declared_range: None,
             latched: None,

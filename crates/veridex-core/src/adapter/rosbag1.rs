@@ -250,6 +250,7 @@ impl Adapter for Rosbag1Adapter {
                 observed_sequence: acc.sequence.finish(),
                 observed_fix_availability: acc.fix_availability.finish(),
                 observed_gnss_travel: acc.gnss_travel.finish(),
+                observed_imu_rotation: acc.imu_rotation.finish(),
                 media: None,
                 frame_id: acc.frame_id,
             });
@@ -463,6 +464,7 @@ struct TopicAccum {
     sequence: super::mcap::SequenceAccum,
     fix_availability: super::cdr::FixAvailabilityAccum,
     gnss_travel: super::cdr::GnssTravelAccum,
+    imu_rotation: super::cdr::ImuRotationAccum,
     frame_id: Option<String>,
     values: super::stats::StreamValues,
 }
@@ -637,6 +639,7 @@ impl Walk {
                 byte_order: &mut acc.byte_order,
                 fix_availability: &mut acc.fix_availability,
                 gnss_travel: &mut acc.gnss_travel,
+                imu_rotation: &mut acc.imu_rotation,
                 values: &mut acc.values,
                 ego_poses,
                 ego_frame,
@@ -1017,6 +1020,7 @@ fn ingest_metadata_only(
             observed_sequence: None,
             observed_fix_availability: None,
             observed_gnss_travel: None,
+            observed_imu_rotation: None,
             media: None,
             frame_id: None,
         })

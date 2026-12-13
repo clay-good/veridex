@@ -3735,7 +3735,7 @@ fn the_demo_rig_hashes_the_same_on_every_machine() {
         .dataset;
     assert_eq!(
         veridex_core::content_hash(&d).to_hex(),
-        "5b088a929fe159eb3c75d045596ae1f08f94f4b21cdde58242f2542fdb0d8626",
+        "774d9b27b4a1e99b3f327b14781a605d7d5457db22ee65f34425c55c4e355b16",
         "the demo rig's content hash must not depend on the machine that computed it"
     );
 
@@ -4167,6 +4167,43 @@ fn the_receiver_and_the_odometry_are_compared_end_to_end_and_a_jump_parts_them()
     assert!(
         findings[0].message.contains("GNSS 10.0 m")
             && findings[0].message.contains("odometry 60.0 m"),
+        "{}",
+        findings[0].message
+    );
+}
+
+#[test]
+fn the_imu_and_the_odometry_are_compared_end_to_end_and_a_railed_gyro_parts_them() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let run = |variant: &str| {
+        let path = dir.path().join(format!("{variant}.mcap"));
+        veridex_demo::mcap::write(&path, variant).expect("write the demo rig");
+        let d = McapAdapter
+            .ingest(&Source::Local(path), &IngestOptions::default())
+            .expect("ingest")
+            .dataset;
+        let rotation = d.episodes[0]
+            .streams
+            .iter()
+            .find_map(|s| s.observed_imu_rotation.clone());
+        let findings = veridex_core::checks::autonomy::ImuOdometryAgreement.run(&d);
+        (rotation, findings)
+    };
+
+    // The healthy rig sways a little and drives straight: compared, and agreeing.
+    let (rotation, findings) = run("av");
+    let rotation = rotation.expect("the IMU's rotation was summarized");
+    assert_eq!(rotation.len(), 1);
+    assert_eq!(rotation[0].samples, 101);
+    assert!(rotation[0].rotation_rad < 0.05, "{rotation:?}");
+    assert!(findings.is_empty(), "{findings:#?}");
+
+    // A gyro pinned at 250 °/s for 0.7 s reports a 175° turn the odometry never made.
+    let (_, findings) = run("av-railed-gyro");
+    assert_eq!(findings.len(), 1, "{findings:#?}");
+    assert_eq!(findings[0].code, "AUTONOMY.IMU_ODOMETRY_DISAGREE");
+    assert!(
+        findings[0].message.contains("IMU 175.0°, odometry 0.0°"),
         "{}",
         findings[0].message
     );

@@ -635,6 +635,226 @@ impl Check for GnssOdometryAgreement {
     }
 }
 
+/// IMU and odometry agreement: the gyro and the ego trajectory's orientation are two independent
+/// accounts of how far the vehicle turned, and a window where they disagree is a window where at
+/// least one of them is wrong — a gyro railed or stuck at zero, an odometry whose heading comes from
+/// a mis-scaled wheel base, or an IMU recorded from a different drive.
+///
+/// Compared by **total rotation**, frame-independently: the IMU's angular speed (the magnitude of
+/// its angular velocity) integrated over each window, against the sum of the rotation angles
+/// between consecutive odometry orientations over the same stretch, scaled to the IMU window's span.
+/// A magnitude needs no extrinsic between the IMU and the body, so an IMU mounted upside down or on
+/// its side is compared as fairly as one mounted level.
+pub struct ImuOdometryAgreement;
+
+impl ImuOdometryAgreement {
+    /// A window shorter than this says too little about rotation to compare.
+    const MIN_SPAN_NS: i64 = 500_000_000;
+    /// The odometry's poses inside a window must span at least this share of it.
+    const MIN_COVERAGE: f64 = 0.8;
+    /// Disagreement below this is inside a consumer gyro's bias over a window.
+    const MIN_DISAGREE_RAD: f64 = 0.3;
+    /// …and below this share of the larger rotation is inside ordinary heading drift.
+    const MIN_DISAGREE_FRACTION: f64 = 0.25;
+}
+
+/// The ego trajectory's orientations as finite unit quaternions with their timestamps, in time order.
+fn ego_orientations(poses: &[crate::cdm::EgoPose]) -> Vec<(i64, [f64; 4])> {
+    let mut track: Vec<(i64, [f64; 4])> = poses
+        .iter()
+        .filter_map(|p| {
+            let q = p.pose.rotation;
+            let norm = q.iter().map(|v| v * v).sum::<f64>().sqrt();
+            (norm.is_finite() && norm > 0.0).then(|| (p.ts, q.map(|v| v / norm)))
+        })
+        .collect();
+    track.sort_by_key(|p| p.0);
+    track
+}
+
+/// The angle in radians between two unit quaternions — how far one orientation turns to the other.
+fn rotation_between(a: &[f64; 4], b: &[f64; 4]) -> f64 {
+    let dot: f64 = a.iter().zip(b).map(|(x, y)| x * y).sum();
+    2.0 * dot.abs().min(1.0).acos()
+}
+
+impl Check for ImuOdometryAgreement {
+    fn id(&self) -> &'static str {
+        "autonomy.imu-odometry-agreement"
+    }
+    fn finding_codes(&self) -> &'static [&'static str] {
+        &[
+            "AUTONOMY.IMU_ODOMETRY_DISAGREE",
+            "AUTONOMY.IMU_ODOMETRY_UNCOMPARED",
+        ]
+    }
+    fn abstention_codes(&self) -> &'static [&'static str] {
+        &["AUTONOMY.IMU_ODOMETRY_UNCOMPARED"]
+    }
+    fn title(&self) -> &'static str {
+        "IMU and odometry agree"
+    }
+    fn category(&self) -> Category {
+        Category::Autonomy
+    }
+    fn default_severity(&self) -> Severity {
+        Severity::Warning
+    }
+    fn scope(&self) -> Scope {
+        Scope::Stream
+    }
+    fn version(&self) -> &'static str {
+        "1"
+    }
+    fn run(&self, dataset: &Dataset) -> Vec<Finding> {
+        let mut findings = Vec::new();
+        for ep in &dataset.episodes {
+            let track = ego_orientations(ep.ego_poses.as_deref().unwrap_or_default());
+            let mut uncompared: Vec<(&str, &str)> = Vec::new();
+            for stream in &ep.streams {
+                let Some(windows) = stream.observed_imu_rotation.as_deref() else {
+                    if stream.modality == Modality::Imu {
+                        uncompared.push((
+                            stream.name.as_str(),
+                            "no angular velocity was decoded from it",
+                        ));
+                    }
+                    continue;
+                };
+                if track.len() < 2 {
+                    uncompared.push((stream.name.as_str(), "the episode has no ego trajectory"));
+                    continue;
+                }
+                let (mut compared, mut long_enough) = (0usize, 0usize);
+                // (window, imu radians, odometry radians scaled to the window)
+                let mut disagree: Vec<(&crate::cdm::RotationWindow, f64, f64)> = Vec::new();
+                for w in windows {
+                    let span = w.end_ts.saturating_sub(w.start_ts);
+                    if span < Self::MIN_SPAN_NS {
+                        continue;
+                    }
+                    long_enough += 1;
+                    let from = track.partition_point(|p| p.0 < w.start_ts);
+                    let to = track.partition_point(|p| p.0 <= w.end_ts);
+                    let inside = &track[from..to];
+                    let (Some(first), Some(last)) = (inside.first(), inside.last()) else {
+                        continue;
+                    };
+                    let covered = last.0 - first.0;
+                    if (covered as f64) < Self::MIN_COVERAGE * span as f64 {
+                        continue;
+                    }
+                    compared += 1;
+                    let turned: f64 = inside
+                        .windows(2)
+                        .map(|p| rotation_between(&p[0].1, &p[1].1))
+                        .sum();
+                    let odom = turned * span as f64 / covered as f64;
+                    let imu = w.rotation_rad;
+                    let tolerance =
+                        Self::MIN_DISAGREE_RAD.max(Self::MIN_DISAGREE_FRACTION * imu.max(odom));
+                    if (imu - odom).abs() > tolerance {
+                        disagree.push((w, imu, odom));
+                    }
+                }
+                if compared == 0 {
+                    uncompared.push((
+                        stream.name.as_str(),
+                        if long_enough == 0 {
+                            "no stretch of samples spans half a second"
+                        } else {
+                            "the ego trajectory does not cover any window"
+                        },
+                    ));
+                    continue;
+                }
+                let Some(&(worst, imu, odom)) = disagree
+                    .iter()
+                    .max_by(|a, b| (a.1 - a.2).abs().total_cmp(&(b.1 - b.2).abs()))
+                else {
+                    continue;
+                };
+                let span_s = (worst.end_ts - worst.start_ts) as f64 / 1e9;
+                findings.push(
+                    Finding::new(
+                        self.id(),
+                        Category::Autonomy,
+                        Severity::Warning,
+                        Location::TimeRange {
+                            episode: ep.index,
+                            stream: stream.name.clone(),
+                            start_ts: worst.start_ts,
+                            end_ts: worst.end_ts,
+                        },
+                        "AUTONOMY.IMU_ODOMETRY_DISAGREE",
+                        format!(
+                            "episode {}: IMU `{}` and the ego trajectory disagree on how far the \
+                             vehicle turned in {} of {} compared window(s); the worst, over \
+                             {span_s:.1} s: IMU {:.1}°, odometry {:.1}°",
+                            ep.index,
+                            stream.name,
+                            disagree.len(),
+                            compared,
+                            imu.to_degrees(),
+                            odom.to_degrees(),
+                        ),
+                    )
+                    .with_risk(
+                        "Two independent accounts of the same turning that do not match mean at \
+                         least one is wrong, and each passes every check that reads it alone. A \
+                         model trained on this pairs what the sensors saw with a heading the \
+                         vehicle did not have.",
+                    )
+                    .with_remedy(
+                        "Check the gyro for a stuck or railed axis and the odometry's heading \
+                         source (wheel base, yaw fusion) over the flagged window, and confirm both \
+                         topics come from the same drive.",
+                    ),
+                );
+            }
+            if !uncompared.is_empty() {
+                let listed = uncompared
+                    .iter()
+                    .map(|(name, why)| format!("`{name}`: {why}"))
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                findings.push(
+                    Finding::new(
+                        self.id(),
+                        Category::Autonomy,
+                        Severity::Info,
+                        Location::Episode { episode: ep.index },
+                        "AUTONOMY.IMU_ODOMETRY_UNCOMPARED",
+                        format!(
+                            "episode {}: {} IMU stream(s) were not compared with the ego \
+                             trajectory ({listed})",
+                            ep.index,
+                            uncompared.len()
+                        ),
+                    )
+                    .with_risk(
+                        "A passing agreement result over these IMUs is the absence of a \
+                         comparison, not evidence the two sources describe the same drive.",
+                    )
+                    .with_remedy(
+                        "Record the ego odometry alongside the IMU for the whole drive, with its \
+                         angular velocity populated.",
+                    ),
+                );
+            }
+        }
+        findings
+    }
+
+    /// Silent under a metadata-only ingest, for the reason [`GnssOdometryAgreement`] is.
+    fn run_in(&self, dataset: &Dataset, context: &CheckContext) -> Vec<Finding> {
+        if !context.frames_read {
+            return Vec::new();
+        }
+        self.run(dataset)
+    }
+}
+
 /// Names of `Gnss` streams for which `have` reports no decoded evidence, deduplicated across
 /// episodes and rendered as a `list_a_few` phrase with the count.
 ///

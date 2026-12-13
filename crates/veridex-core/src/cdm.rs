@@ -581,6 +581,16 @@ pub struct Stream {
     /// went.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub observed_gnss_travel: Option<Vec<TravelWindow>>,
+    /// How far this stream's IMU says the vehicle turned, one entry per fixed-length window: the
+    /// gyro's angular speed integrated over time. `None` for every stream that is not an `Imu`, for
+    /// one that reports no angular velocity, and for a run that did not open the message bodies.
+    /// Extension for `autonomy-sensor-data`; `autonomy.imu-odometry-agreement` compares it with the
+    /// ego trajectory's orientation.
+    ///
+    /// The *magnitude* of the angular velocity, so the result does not depend on how the IMU is
+    /// mounted: an upside-down or sideways IMU turns as far as the vehicle it is bolted to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observed_imu_rotation: Option<Vec<RotationWindow>>,
     /// The coordinate frame this sensor's data is expressed in (a ROS `header.frame_id`, e.g.
     /// `lidar_top` or `camera_front`), when the source records one. This is the name that has to
     /// appear in [`Calibration::transforms`] for the sensor to be relatable to any other — the
@@ -818,6 +828,21 @@ pub struct TravelWindow {
     pub displacement_m: f64,
     /// Fixes the window holds.
     pub fixes: u64,
+}
+
+/// One window of an IMU's rotation — see [`Stream::observed_imu_rotation`].
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct RotationWindow {
+    /// Timestamp of the window's first sample.
+    pub start_ts: TimestampNs,
+    /// Timestamp of the window's last sample.
+    pub end_ts: TimestampNs,
+    /// The angular speed integrated over the window, in radians (trapezoidal, between consecutive
+    /// samples). Built from `*`, `+` and `sqrt` alone, which IEEE-754 rounds identically everywhere,
+    /// so the hashed value does not depend on the machine.
+    pub rotation_rad: f64,
+    /// Samples the window holds.
+    pub samples: u64,
 }
 
 /// The media file backing a video stream, and what Veridex learned about it.
