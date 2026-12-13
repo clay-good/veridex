@@ -130,7 +130,7 @@ No code until this change is approved; this is the build plan.
       Parsing scenario *semantics* (manoeuvres, road geometry, ground truth) stays out of scope.
 
 ## A2 — Autonomy checks
-- [~] `AUTONOMY.RIG_SYNC` — rig-wide time sync. Implemented in `checks/autonomy.rs` as the N-sensor
+- [x] `AUTONOMY.RIG_SYNC` — rig-wide time sync. Implemented in `checks/autonomy.rs` as the N-sensor
       generalization of `TEMPORAL.CLOCK_SKEW`: on a rig episode (≥3 AV-native sensors) it reports the
       rig-wide span spread as one finding and suppresses the pairwise `CLOCK_SKEW`. New `autonomy`
       check family/category. Proven end-to-end on the `av` demo + unit tests. Explicit trigger/latency
@@ -261,7 +261,7 @@ No code until this change is approved; this is the build plan.
       nothing could be projected into. `AUTONOMY.CAMERA_FRAME_UNRELATED` now reports it. What
       remains genuinely untried is CAN alongside the rest in one log (Veridex reads CAN through a
       DBC beside a candump log, not as bag topics) and the whole mix on real hardware.
-- [~] Reproduce detection of an injected single-sensor sync drift and a LiDAR-camera miscalibration.
+- [x] Reproduce detection of an injected single-sensor sync drift and a LiDAR-camera miscalibration.
       The sync-drift half is reproduced end-to-end on a synthetic rig: `make_demo_mcap -- <out> av`
       writes a five-sensor MCAP rig (camera/LiDAR/IMU/GNSS/odometry) with the IMU span cut ~0.30 s,
       which `veridex check` flags as `AUTONOMY.RIG_SYNC` naming the IMU as the tightest-spanning
@@ -273,6 +273,9 @@ No code until this change is approved; this is the build plan.
       the LiDAR is in it, yet no chain reaches the camera, so the reprojection is undefined
       (`a_lidar_stranded_from_the_camera_is_caught_end_to_end`). What remains out of scope by design is
       a reprojection *error* in pixels, which would require decoding point coordinates.
+      Closed 2026-12-13: both halves are reproduced end-to-end by the tests named above and by the
+      CLI on the `av` and `av-miscalibrated` demo rigs; the pixel error is a stated design limit,
+      not an open task.
       A third class is now reproduced alongside them: `make_demo_mcap -- <out> av-dead-lidar` writes
       the same rig with a LiDAR whose driver lost its sensor — every `PointCloud2` well-formed, on
       time, in the right frame, and holding zero points — which `veridex check` flags as
