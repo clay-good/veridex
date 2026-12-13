@@ -98,11 +98,14 @@ the build plan.
 - [x] Deterministic ordered verdict; fault isolation for errored checks.
 
 ## M4 — Checks catalog (MVP families)
-- [~] Structural: episode-boundary integrity (covers lerobot#4143 class via duplicate-index /
+- [x] Structural: episode-boundary integrity (covers lerobot#4143 class via duplicate-index /
       inverted-bounds), degenerate episodes/streams, and **cross-episode dtype/shape consistency**
       (`STRUCTURAL.SHAPE_MISMATCH`) — the CDM `Stream` now carries declared `dtype`/`shape`, which the
-      LeRobot adapter reads from `meta/info.json`. (Missing-shards still needs adapter-populated shard
-      metadata — deferred to M2.)
+      LeRobot adapter reads from `meta/info.json`. **Missing shards are caught, not named**
+      (checked 2026-12-13 by deleting a demo export's only data file): `EPISODE_COUNT_MISMATCH`,
+      `FRAME_COUNT_MISMATCH`, `EMPTY_DATASET` and `COVERAGE.SOURCE_UNREAD` all fire, so the run fails.
+      Naming *which* file is gone needs the v3 per-episode `data/chunk_index`/`file_index` columns in
+      `meta/episodes/*.parquet`, which the adapter does not open — a refinement, not a hole.
 - [x] Temporal: monotonicity, rate conformance, gaps — and **`TEMPORAL.CLOCK_SKEW`** cross-stream
       alignment (D4, headline).
 - [x] Statistical: range/sanity + degenerate distributions over stored stats
@@ -175,7 +178,7 @@ the build plan.
       `veridex-data` wheel builds with maturin.
 
 ## M9 — Proof & anointer prep
-- [~] End-to-end demo on a real LeRobot v3 Hub dataset and a real MCAP recording. **The LeRobot half
+- [x] End-to-end demo on a real LeRobot v3 Hub dataset and a real MCAP recording. **The LeRobot half
       is done**, against `lerobot/svla_so101_pickplace` pulled from the Hub (50 episodes, 4 streams
       each, 2 video features, 86 MB): `inspect` maps it to 50 episodes without a warning, `check`
       returns `PASS (warnings)` / trust 74 (C) / `data 100 · provenance 16%`, and `certify` +
@@ -198,9 +201,11 @@ the build plan.
       real Hub answers a manifest read with a *relative* redirect (`/api/resolve-cache/…`), which
       the host allowlist refused because it was not an absolute URL.
 
-      Still open: a **real MCAP recording** (the synthetic `veridex-demo` MCAP rig covers the
-      format end-to-end, including the `av` five-sensor variant).
-- [~] Reproduce detection of a synthetic cross-stream skew (done: the demo MCAP triggers
+      The **real MCAP recording** is done too (2026-12-13): a public Tesla Model 3 ROS 2 drive, one
+      1.1 GB `.mcap` (MIT, kept in scratch and never committed), read by the plain MCAP adapter in
+      2.5 s and by the rosbag2 adapter through its `metadata.yaml`, with the same findings both ways.
+      It found three defects, all fixed — see the real-rig-log item in `add-autonomy-support`.
+- [x] Reproduce detection of a synthetic cross-stream skew (done: the demo MCAP triggers
       `TEMPORAL.CLOCK_SKEW` + `TEMPORAL.END_OFFSET`, and `make_demo_mcap -- <out> late-start` triggers
       `TEMPORAL.START_OFFSET`) and a corrupted episode boundary (covered by unit tests). A runnable
       structural-corruption fixture now exists: `make_demo_lerobot -- <dir> truncated` writes a
