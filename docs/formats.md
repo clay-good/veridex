@@ -960,8 +960,8 @@ not materialized: a run that emitted them would answer the timing questions whil
 said it had read nothing.
 
 Nothing is read whole into memory. Every sample is an independently addressed file, so a frame's
-content fingerprint is streamed through a fixed buffer — unlike MF4, a ROS 1 bag and a SQLite
-rosbag2 shard, whose offsets point anywhere in the file and which are read whole.
+content fingerprint is streamed through a fixed buffer — unlike MF4 and a SQLite rosbag2
+shard, whose offsets point anywhere in the file and which are read whole.
 
 ## Reading a dataset you have not downloaded
 

@@ -39,8 +39,8 @@ use std::path::Path;
 use sha2::{Digest, Sha256};
 
 use super::{
-    read_source_whole, Adapter, Coverage, Detection, FrameBudget, IngestError, IngestOptions,
-    IngestReport, Ingested, Source, UnmappedField,
+    Adapter, Coverage, Detection, FrameBudget, IngestError, IngestOptions, IngestReport, Ingested,
+    Source, UnmappedField,
 };
 use crate::cdm::{
     Calibration, CameraIntrinsics, ClockKind, Dataset, EgoPose, Episode, Frame, PointField,
@@ -156,11 +156,16 @@ impl Adapter for Rosbag1Adapter {
 
         let mut walk = Walk::default();
         for file in &files {
-            let bytes = read_source_whole(
-                file,
+            // Read a record at a time: what stays resident is one top-level record — one chunk —
+            // rather than the bag. The ceiling still bounds the work one ingest takes on.
+            let io = |e: std::io::Error| IngestError::Io(e.to_string());
+            let file_len = std::fs::metadata(file).map_err(io)?.len();
+            super::check_source_size(
+                file_len,
                 FORMAT_ID,
                 options,
-                "a bag's records are chained by length, so the stream is read whole",
+                "check it from its index with --metadata-only, or raise the ceiling with \
+                 --max-source-bytes (0 removes it)",
             )?;
             // Each file is its own record stream, with its own connection ids: `conn 0` in the
             // second part of a split recording is whichever topic that part declared first, not the
@@ -168,11 +173,14 @@ impl Adapter for Rosbag1Adapter {
             walk.connections.clear();
             walk.file = display(file);
             // The magic was what identified the file; a file that changed underneath the detection
-            // is read as the nothing it now is rather than sliced past its end.
-            let Some(records) = bytes.get(MAGIC.len()..) else {
+            // is read as the nothing it now is rather than read past its end.
+            let Some(remaining) = file_len.checked_sub(MAGIC.len() as u64) else {
                 continue;
             };
-            walk.records(records, options, true)?;
+            let mut source = std::io::BufReader::new(std::fs::File::open(file).map_err(io)?);
+            std::io::Seek::seek(&mut source, std::io::SeekFrom::Start(MAGIC.len() as u64))
+                .map_err(io)?;
+            walk.top_records(&mut source, remaining, options)?;
         }
 
         let mut budget = FrameBudget::new(options);
@@ -514,24 +522,61 @@ impl Walk {
     ) -> Result<(), IngestError> {
         while !buf.is_empty() {
             let Some((header, data, rest)) = split_record(buf) else {
-                // A trailing fragment too short to be a record is where a truncated bag ends. The
-                // records before it were read; saying so is better than refusing the whole file.
-                if !buf.is_empty() {
-                    self.unread.push(UnmappedField {
-                        source_path: "records".into(),
-                        note: format!(
-                            "{} trailing byte(s) are too short to form a record — the bag is \
-                             truncated, and anything after this point was not read",
-                            buf.len()
-                        ),
-                    });
-                }
+                self.truncated(buf.len() as u64);
                 return Ok(());
             };
             buf = rest;
+            self.record(header, data, options, top)?;
+        }
+        Ok(())
+    }
+
+    /// The file's own record stream, read from `source` one record at a time — the same walk as
+    /// [`Walk::records`] at the top level, without the bag resident. `remaining` is the bytes left
+    /// in the file, which bounds every length prefix before anything is allocated for it.
+    fn top_records(
+        &mut self,
+        source: &mut impl std::io::Read,
+        mut remaining: u64,
+        options: &IngestOptions,
+    ) -> Result<(), IngestError> {
+        while remaining > 0 {
+            let read =
+                read_record(source, remaining).map_err(|e| IngestError::Io(e.to_string()))?;
+            let Some((header, data)) = read else {
+                self.truncated(remaining);
+                return Ok(());
+            };
+            remaining -= 8 + header.len() as u64 + data.len() as u64;
+            self.record(&header, &data, options, true)?;
+        }
+        Ok(())
+    }
+
+    /// A trailing fragment too short to be a record is where a truncated bag ends. The records
+    /// before it were read; saying so is better than refusing the whole file.
+    fn truncated(&mut self, bytes: u64) {
+        self.unread.push(UnmappedField {
+            source_path: "records".into(),
+            note: format!(
+                "{bytes} trailing byte(s) are too short to form a record — the bag is \
+                 truncated, and anything after this point was not read"
+            ),
+        });
+    }
+
+    /// One record, at the top of the file (`top`) or inside a chunk.
+    fn record(
+        &mut self,
+        header: &[u8],
+        data: &[u8],
+        options: &IngestOptions,
+        top: bool,
+    ) -> Result<(), IngestError> {
+        {
             let fields = header_fields(header);
             let Some(op) = fields.get("op").and_then(|v| v.first().copied()) else {
-                continue; // a record naming no kind is not one this reader can place
+                return Ok(()); // a record naming no kind is not one this reader can place
             };
             match op {
                 OP_BAG_HEADER if top => {
@@ -1186,6 +1231,35 @@ fn split_record(buf: &[u8]) -> Option<(&[u8], &[u8], &[u8])> {
     Some((header, data, &buf[end..]))
 }
 
+/// [`split_record`], from a stream: `None` exactly where `split_record` would be — a length past
+/// [`MAX_RECORD_BYTES`], or one running past the `remaining` bytes of the file. Both lengths are
+/// checked against what is present **before** a buffer is allocated for them, so a hostile prefix
+/// costs nothing.
+fn read_record(
+    source: &mut impl std::io::Read,
+    remaining: u64,
+) -> std::io::Result<Option<(Vec<u8>, Vec<u8>)>> {
+    let mut len = [0u8; 4];
+    if remaining < 4 {
+        return Ok(None);
+    }
+    source.read_exact(&mut len)?;
+    let header_len = u32::from_le_bytes(len) as u64;
+    if header_len > MAX_RECORD_BYTES as u64 || 4 + header_len + 4 > remaining {
+        return Ok(None);
+    }
+    let mut header = vec![0u8; header_len as usize];
+    source.read_exact(&mut header)?;
+    source.read_exact(&mut len)?;
+    let data_len = u32::from_le_bytes(len) as u64;
+    if data_len > MAX_RECORD_BYTES as u64 || 4 + header_len + 4 + data_len > remaining {
+        return Ok(None);
+    }
+    let mut data = vec![0u8; data_len as usize];
+    source.read_exact(&mut data)?;
+    Ok(Some((header, data)))
+}
+
 /// A record header: a run of `field_len | name=value` pairs.
 ///
 /// A malformed field ends the parse rather than failing the record — the fields read before it are
@@ -1229,4 +1303,61 @@ fn ros_time(v: &[u8]) -> Option<i64> {
 /// A header field's value as text, or `None` where it is not valid UTF-8 worth keeping.
 fn text(v: &[u8]) -> Option<String> {
     (!v.is_empty()).then(|| String::from_utf8_lossy(v).into_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn notes(walk: &Walk) -> Vec<String> {
+        walk.unread.iter().map(|u| u.note.clone()).collect()
+    }
+
+    /// The streamed walk must read a bag exactly as the in-memory one did — the same messages, and,
+    /// on a bag cut short anywhere, the same disclosure of how many trailing bytes went unread.
+    #[test]
+    fn a_bag_cut_at_every_byte_streams_exactly_as_it_reads_in_memory() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("rig.bag");
+        veridex_demo::rosbag1::write(&path, "rig").expect("write");
+        let bag = std::fs::read(&path).expect("read");
+        let records = &bag[MAGIC.len()..];
+        let options = IngestOptions::default();
+        // Every cut in the first records (header, connections, the first chunk's start), then a
+        // stride through the rest, then every cut near the end.
+        let cuts = (0..records.len().min(1024))
+            .chain((1024..records.len()).step_by(4093))
+            .chain(records.len().saturating_sub(256)..=records.len());
+        let mut compared = 0;
+        for cut in cuts {
+            let prefix = &records[..cut];
+            let mut whole = Walk::default();
+            whole.records(prefix, &options, true).expect("in memory");
+            let mut streamed = Walk::default();
+            streamed
+                .top_records(&mut std::io::Cursor::new(prefix), cut as u64, &options)
+                .expect("streamed");
+            assert_eq!(notes(&streamed), notes(&whole), "cut at {cut}");
+            assert_eq!(streamed.recorder, whole.recorder, "cut at {cut}");
+            let frames = |w: &Walk| {
+                w.messages
+                    .iter()
+                    .map(|(name, acc)| (name.clone(), acc.msgs.clone()))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(frames(&streamed), frames(&whole), "cut at {cut}");
+            compared += 1;
+        }
+        assert!(compared > 1024, "{compared}");
+        // The uncut bag reads its messages, and leaves nothing unread.
+        let mut full = Walk::default();
+        full.top_records(
+            &mut std::io::Cursor::new(records),
+            records.len() as u64,
+            &options,
+        )
+        .expect("full");
+        assert!(full.unread.is_empty(), "{:?}", notes(&full));
+        assert!(full.messages.values().any(|acc| !acc.msgs.is_empty()));
+    }
 }
