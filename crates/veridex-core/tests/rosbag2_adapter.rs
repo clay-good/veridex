@@ -2022,3 +2022,30 @@ fn the_custom_data_block_does_not_swallow_the_keys_after_it() {
         "and the topic inventory after it too"
     );
 }
+
+#[test]
+fn a_manifest_without_its_shards_is_refused_by_naming_what_is_missing() {
+    // Found on the first real rig log checked: a bag directory fetched manifest-first, before its
+    // 1.1 GB shard. The directory is not a bag (no shard), so a forced `--format rosbag2` took it for
+    // a bare `.db3` and told the caller to "point Veridex at the bag directory", the thing they had
+    // just done. The refusal now names the shard the manifest says should be there.
+    let dir = std::env::temp_dir().join(format!("veridex-manifest-only-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::copy(
+        fixtures().join("clean_rig/metadata.yaml"),
+        dir.join("metadata.yaml"),
+    )
+    .unwrap();
+    for options in [IngestOptions::default(), metadata_only()] {
+        let err = default_registry()
+            .ingest_as("rosbag2", &Source::Local(dir.clone()), &options)
+            .expect_err("a directory without its recording is not a bag");
+        let text = err.to_string();
+        assert!(
+            text.contains("none of the 1 shard(s) it names (clean_rig_0.db3)"),
+            "{text}"
+        );
+        assert!(!text.contains("bare .db3"), "{text}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}

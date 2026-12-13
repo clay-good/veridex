@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use veridex_core::adapter::mcap::McapAdapter;
 use veridex_core::adapter::{default_registry, Adapter, IngestOptions, Source};
 
-const SPELLED: [&str; 21] = [
+const SPELLED: [&str; 26] = [
     "zero",
     "one",
     "two",
@@ -42,6 +42,11 @@ const SPELLED: [&str; 21] = [
     "eighteen",
     "nineteen",
     "twenty",
+    "twenty-one",
+    "twenty-two",
+    "twenty-three",
+    "twenty-four",
+    "twenty-five",
 ];
 
 fn spelled(n: usize) -> &'static str {

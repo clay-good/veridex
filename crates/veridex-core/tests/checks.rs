@@ -1338,6 +1338,56 @@ fn the_gap_threshold_is_a_multiple_of_the_cadence_not_a_number_near_it() {
 }
 
 #[test]
+fn a_bus_with_no_cadence_is_one_abstention_not_a_gap_per_idle() {
+    // A multiplexed CAN topic: bursts of frames a fraction of a millisecond apart, then an idle on
+    // the bus cycle. Its median interval is a burst spacing, so every idle sat above three medians
+    // and was reported as dropped frames — 42,460 warnings on one topic of a real rig log. The
+    // intervals between idles are spread too (CV ~0.50, one in six off the median by more than half
+    // a period), so there is no cadence to fall short of.
+    let cycle_us = [200, 200, 300, 200, 500, 100, 2_000];
+    let mut bus = vec![0i64];
+    for _ in 0..100 {
+        for us in cycle_us {
+            bus.push(bus.last().unwrap() + us * 1_000);
+        }
+    }
+    // A steady 10 ms sensor that stops for 430 ms: the silence is still a gap.
+    let mut sensor: Vec<i64> = (0..50).map(|i| i * 10_000_000).collect();
+    let resume = sensor.last().unwrap() + 430_000_000;
+    sensor.extend((0..50).map(|i| resume + i * 10_000_000));
+    let d = dataset(vec![episode(
+        0,
+        vec![
+            stream("bus", "wall", None, &bus),
+            stream("sensor", "wall", None, &sensor),
+        ],
+    )]);
+    let f = temporal::Gaps::default().run(&d);
+    let gaps: Vec<_> = f.iter().filter(|f| f.code == "TEMPORAL.GAP").collect();
+    assert_eq!(gaps.len(), 1, "only the sensor's silence is a gap: {f:#?}");
+    assert!(gaps[0].message.contains("`sensor`"));
+    let unmeasured: Vec<_> = f
+        .iter()
+        .filter(|f| f.code == "TEMPORAL.UNMEASURED_CADENCE")
+        .collect();
+    assert_eq!(unmeasured.len(), 1, "{f:#?}");
+    assert_eq!(unmeasured[0].severity, Severity::Info);
+    assert!(unmeasured[0]
+        .message
+        .contains("`bus` (interval spread 0.50, 83% on cadence)"));
+    assert!(!unmeasured[0].message.contains("sensor"));
+
+    // A declared rate is an intended cadence: against it, every idle is a real shortfall.
+    let declared = dataset(vec![episode(
+        0,
+        vec![stream("bus", "wall", Some(5_000.0), &bus)],
+    )]);
+    let f = temporal::Gaps::default().run(&declared);
+    assert_eq!(f.iter().filter(|f| f.code == "TEMPORAL.GAP").count(), 100);
+    assert!(f.iter().all(|f| f.code != "TEMPORAL.UNMEASURED_CADENCE"));
+}
+
+#[test]
 fn start_offset_flags_a_late_starting_stream_on_the_same_clock() {
     // Both on clock `wall`; the arm starts 200 ms after the camera — beyond the 50 ms default.
     let cam = stream("cam", "wall", None, &[0, 1_000_000_000]);

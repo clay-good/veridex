@@ -186,6 +186,20 @@ change. Runs end-to-end: ingest → validate → score → report → sign.
 
 ### Fixed
 
+- **A real rig log came back as 42,787 warnings, 42,779 of them timeline gaps that were not gaps.**
+  Run on a public Tesla Model 3 ROS 2 recording (1.1 GB of LiDAR, IMU, GNSS, RTCM and CAN), `TEMPORAL.GAP`
+  measured every stream against its own median interval. On a CAN topic that multiplexes many message
+  ids the median is a burst spacing, so every idle on the bus cycle was "dropped frames": 42,460 on that
+  topic alone, more on two RTCM feeds and `/rosout`. A stream with no declared rate is now measured only
+  when its non-gap intervals hold a cadence: it stands down when their CV is above 0.40 *and* fewer than
+  90% sit within half a period of the median, which every sensor in the log cleared (≤ 0.21, ≥ 96%) and
+  every flooding stream did not. Standing down is a finding, `TEMPORAL.UNMEASURED_CADENCE` (info, once
+  per episode, both numbers per stream), so a passing gap result on such a stream reads as unmeasured.
+  A steady sensor that stops still reports its silence, and a declared rate is still always trusted.
+- **A forced `--format rosbag2` on a directory holding only `metadata.yaml` blamed a "bare .db3".**
+  It now names the shard(s) the manifest lists and says the recording itself is not there, under
+  `--metadata-only` too.
+
 - **An audit log could make its reader hold the whole file, and every append re-read it.** `veridex
   audit <log>` read the file into memory before parsing a byte, so one line of a few gigabytes was a
   few gigabytes of allocation — and the file comes from whoever handed it over. A log's *length* is

@@ -140,7 +140,7 @@ No code until this change is approved; this is the build plan.
       declared latency from the named stream only; the table is in the effective config and the
       result hash, redacted with the stream names, printed by `--print-config`, and disclosed as
       `SCOPE.NARROWED` because it silences a warning on the operator's word.
-- [~] `AUTONOMY.LIDAR_CAM_REPROJ` + extrinsic/TF consistency + missing-calibration checks. Realized as
+- [x] `AUTONOMY.LIDAR_CAM_REPROJ` + extrinsic/TF consistency + missing-calibration checks. Realized as
       `AUTONOMY.CALIBRATION_INCOMPLETE` (`autonomy.calibration-completeness`): since Veridex never
       decodes the bulk point payload it cannot reproject actual points, so it verifies the calibration
       is present + coherent instead — flags a spatial rig with no TF tree, a disconnected TF tree
@@ -154,6 +154,10 @@ No code until this change is approved; this is the build plan.
       catches what counting the tree's components cannot: a connected tree recorded for a frame name
       the sensor does not publish, and a sensor in a subtree nothing joins to the camera. Proven
       end-to-end through the adapter and by the `av-miscalibrated` demo variant.
+      Closed 2026-12-13 as built: the calibration-consistency family (presence, tree connectivity,
+      per-sensor path to a camera, ambiguity, implausible and resolution-mismatched intrinsics) is
+      what this item ships. A reprojection error in pixels is a stated design limit, because it would
+      need decoding point coordinates, which Veridex does not do.
 - [x] `AUTONOMY.CALIBRATION_AMBIGUOUS` — the third miscalibration class, and the one the other two
       structurally cannot see: every frame-graph question above walks the graph **undirected**, so a
       tree in which some frame has two parents at once, or which closes into a loop, is connected,
@@ -265,6 +269,15 @@ No code until this change is approved; this is the build plan.
       nothing could be projected into. `AUTONOMY.CAMERA_FRAME_UNRELATED` now reports it. What
       remains genuinely untried is CAN alongside the rest in one log (Veridex reads CAN through a
       DBC beside a candump log, not as bag topics) and the whole mix on real hardware.
+      **First real log run, 2026-12-13:** a public Tesla Model 3 ROS 2 recording (MCAP, 1.1 GB,
+      MIT; LiDAR packets and points, IMU, magnetometer, GNSS and RTCM, CAN as a ROS topic, no
+      cameras) — kept in scratch, never committed. It found three things. (1) `TEMPORAL.GAP` flooded
+      42,779 warnings on the multiplexed CAN, RTCM and `/rosout` topics, which have no cadence:
+      fixed, now one `TEMPORAL.UNMEASURED_CADENCE`. (2) A forced `--format rosbag2` on a
+      manifest-only directory blamed a "bare .db3": fixed. (3) `AUTONOMY.RIG_SYNC` errors with
+      "2955 ms drift" because CAN records from t=0 and drivers start 2.2–2.9 s later, all ending
+      together on one recorder clock: a startup stagger, not drift — open as a design question.
+      Also open: peak memory is ~1.17 GB on the 1.1 GB file. Cameras still need a log that has them.
 - [x] Reproduce detection of an injected single-sensor sync drift and a LiDAR-camera miscalibration.
       The sync-drift half is reproduced end-to-end on a synthetic rig: `make_demo_mcap -- <out> av`
       writes a five-sensor MCAP rig (camera/LiDAR/IMU/GNSS/odometry) with the IMU span cut ~0.30 s,

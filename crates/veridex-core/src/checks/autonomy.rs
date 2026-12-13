@@ -4144,7 +4144,7 @@ impl Check for DeclaredByteOrder {
 }
 
 /// Population coefficient of variation (std / mean); 0 for an empty or zero-mean sample.
-fn coefficient_of_variation(values: &[f64]) -> f64 {
+pub(super) fn coefficient_of_variation(values: &[f64]) -> f64 {
     if values.is_empty() {
         return 0.0;
     }

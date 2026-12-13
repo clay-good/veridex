@@ -412,7 +412,9 @@ impl Gaps {
     /// is really one wrong-rate value (already reported by `RateConformance`/`RateValidity`). When the
     /// declared and observed intervals disagree by more than `gap_factor`, the declared rate can't be
     /// trusted as the baseline, so the observed median is used instead.
-    fn expected_interval_ns(stream: &Stream, gap_factor: f64) -> Option<f64> {
+    ///
+    /// The flag says whether the baseline is the declared rate (`true`) or the stream's own median.
+    fn expected_interval_ns(stream: &Stream, gap_factor: f64) -> Option<(f64, bool)> {
         let observed_median = {
             let mut intervals: Vec<i64> = stream
                 .frames
@@ -434,17 +436,57 @@ impl Gaps {
                 match observed_median {
                     // Declared and observed agree (within the gap factor): trust the declared cadence.
                     Some(obs) if declared <= obs * gap_factor && obs <= declared * gap_factor => {
-                        return Some(declared)
+                        return Some((declared, true))
                     }
                     // They disagree wildly (corrupt declared rate) — fall back to the observed median
                     // rather than flooding with gaps. With no positive intervals at all, abstain.
-                    Some(obs) => return Some(obs),
+                    Some(obs) => return Some((obs, false)),
                     None => return None,
                 }
             }
         }
-        observed_median
+        observed_median.map(|obs| (obs, false))
     }
+
+    /// A stream has no cadence of its own when the intervals that are *not* gaps both spread wider
+    /// than this coefficient of variation…
+    ///
+    /// Measured on a real AV rig log (a Tesla Model 3's ROS 2 recording): every sensor — LiDAR, IMU,
+    /// magnetometer, GNSS — had a non-gap spread of at most 0.21, and every stream that flooded the
+    /// report — a multiplexed CAN bus, two RTCM correction feeds, `/rosout` — had at least 0.53. The
+    /// same bound `autonomy.sequence-complete` uses to stand down.
+    const MAX_CADENCE_CV: f64 = 0.40;
+
+    /// …and keep fewer than this fraction within half a period of the median. Both must hold: a CV is
+    /// moved by a single long interval in a short stream, which alone would hide that stream's gaps.
+    /// On the same log every sensor kept at least 0.96; the CAN bus kept 0.80, the rest at most 0.66.
+    const MIN_ON_CADENCE: f64 = 0.90;
+}
+
+/// How a stream's positive intervals that do not exceed `threshold` sit around `median`: their
+/// coefficient of variation, and the fraction within half a period of `median`.
+///
+/// Gaps are excluded on purpose: a steady sensor that stops for a second still has a cadence — the
+/// silence is exactly what `TEMPORAL.GAP` exists to report — while a bus that multiplexes many
+/// message ids has no cadence even between its idles.
+fn cadence_spread(stream: &Stream, median: f64, threshold: f64) -> (f64, f64) {
+    let rest: Vec<f64> = stream
+        .frames
+        .windows(2)
+        .map(|w| w[1].ts.saturating_sub(w[0].ts) as f64)
+        .filter(|d| *d > 0.0 && *d <= threshold)
+        .collect();
+    if rest.is_empty() {
+        return (0.0, 1.0);
+    }
+    let on_cadence = rest
+        .iter()
+        .filter(|d| **d >= 0.5 * median && **d <= 1.5 * median)
+        .count();
+    (
+        super::autonomy::coefficient_of_variation(&rest),
+        on_cadence as f64 / rest.len() as f64,
+    )
 }
 
 impl Check for Gaps {
@@ -452,7 +494,10 @@ impl Check for Gaps {
         "temporal.gap"
     }
     fn finding_codes(&self) -> &'static [&'static str] {
-        &["TEMPORAL.GAP"]
+        &["TEMPORAL.GAP", "TEMPORAL.UNMEASURED_CADENCE"]
+    }
+    fn abstention_codes(&self) -> &'static [&'static str] {
+        &["TEMPORAL.UNMEASURED_CADENCE"]
     }
     fn title(&self) -> &'static str {
         "Timeline gaps"
@@ -472,6 +517,8 @@ impl Check for Gaps {
     fn run(&self, dataset: &Dataset) -> Vec<Finding> {
         let mut findings = Vec::new();
         for ep in &dataset.episodes {
+            // Streams with no cadence of their own to fall short of: (name, spread, on-cadence share).
+            let mut cadenceless: Vec<(&str, f64, f64)> = Vec::new();
             for stream in measured_streams(ep) {
                 if stream.frames.len() < 2 {
                     continue;
@@ -481,10 +528,24 @@ impl Check for Gaps {
                 if !is_representative {
                     continue;
                 }
-                let Some(expected) = Gaps::expected_interval_ns(stream, self.gap_factor) else {
+                let Some((expected, declared)) =
+                    Gaps::expected_interval_ns(stream, self.gap_factor)
+                else {
                     continue;
                 };
                 let threshold = expected * self.gap_factor;
+                // A median is only a cadence when the intervals cluster around it. On a bus that
+                // multiplexes message ids, or a feed that publishes in bursts, a third of the
+                // intervals sit far above the median by design, and each one was reported as
+                // dropped frames — 42,460 of them on one CAN topic of a real rig log. A declared
+                // rate is an intended cadence, so a stream that has one is always measured.
+                if !declared {
+                    let (spread, on_cadence) = cadence_spread(stream, expected, threshold);
+                    if spread > Gaps::MAX_CADENCE_CV && on_cadence < Gaps::MIN_ON_CADENCE {
+                        cadenceless.push((stream.name.as_str(), spread, on_cadence));
+                        continue;
+                    }
+                }
                 for w in stream.frames.windows(2) {
                     let interval = w[1].ts.saturating_sub(w[0].ts) as f64;
                     if interval > threshold {
@@ -514,6 +575,41 @@ impl Check for Gaps {
                         );
                     }
                 }
+            }
+            if !cadenceless.is_empty() {
+                let names = cadenceless
+                    .iter()
+                    .map(|(name, spread, on)| {
+                        format!(
+                            "`{name}` (interval spread {spread:.2}, {:.0}% on cadence)",
+                            on * 100.0
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                findings.push(
+                    Finding::new(
+                        self.id(),
+                        Category::Temporal,
+                        Severity::Info,
+                        Location::Episode { episode: ep.index },
+                        "TEMPORAL.UNMEASURED_CADENCE",
+                        format!(
+                            "episode {}: {} stream(s) have no steady cadence and declare no rate, so \
+                             no interval in them could be judged a gap: {names}",
+                            ep.index,
+                            cadenceless.len()
+                        ),
+                    )
+                    .with_risk(
+                        "A passing gap result on these streams is the absence of a measurement, \
+                         not evidence that no frames were dropped.",
+                    )
+                    .with_remedy(
+                        "Declare the stream's intended rate, or split a multiplexed bus into one \
+                         stream per message id, so a gap has a cadence to be measured against.",
+                    ),
+                );
             }
         }
         findings

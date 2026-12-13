@@ -1233,6 +1233,27 @@ impl Adapter for Rosbag2Adapter {
             let found = if db3.is_empty() { mcaps } else { db3 };
             let ordered = in_manifest_order(found, &manifest.relative_file_paths);
             (ordered, manifest, super::dataset_id_from_path(path, FORMAT))
+        } else if path.is_dir() {
+            // A directory with no shard in it is not a bag, however complete its manifest. Taking
+            // it for a bare shard sent a manifest-only directory down the `.db3` path, which told the
+            // caller to "point Veridex at the bag directory" — the thing they had just done. Say
+            // which recording is absent instead: the manifest names its own shards.
+            let named = std::fs::read_to_string(path.join("metadata.yaml"))
+                .ok()
+                .map(|t| parse_manifest(&t).relative_file_paths)
+                .unwrap_or_default();
+            return Err(parse_error(match named.is_empty() {
+                true => "the directory holds no rosbag2 shard (.db3 or .mcap) and no manifest \
+                         naming one, so there is no recording here to read"
+                    .to_string(),
+                false => format!(
+                    "the directory holds the bag's `metadata.yaml` but none of the {} shard(s) it \
+                     names ({}), so the recording itself is not here — even `--metadata-only` \
+                     speaks for a bag, not for a manifest whose data is elsewhere",
+                    named.len(),
+                    named.join(", ")
+                ),
+            }));
         } else {
             let resolved = path.canonicalize().ok();
             let named = resolved.as_deref().unwrap_or(path);
