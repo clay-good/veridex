@@ -124,7 +124,35 @@ enum Outcome {
     Ingested,
 }
 
+/// How long one damaged source may take before the sweep calls it hung. The slowest honest mutation
+/// here finishes in well under a second; a reader spinning on no progress never does.
+const HANG_DEADLINE: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// [`outcome_on_this_thread`], on a thread with a deadline. A reader that never returns is as fatal
+/// as one that panics — the process does not die, it never finishes, and a CI gate waits on it
+/// forever — so a hang is reported the same way, as a failure naming the source. One flipped bit in
+/// an MCAP chunk's `uncompressed_size` did exactly this, and this sweep, which only caught unwinds,
+/// could not see it.
 fn outcome_of(path: &Path, format: Option<&str>, metadata_only: bool) -> Outcome {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let path = path.to_path_buf();
+    let format = format.map(str::to_string);
+    std::thread::spawn(move || {
+        let _ = tx.send(outcome_on_this_thread(
+            &path,
+            format.as_deref(),
+            metadata_only,
+        ));
+    });
+    rx.recv_timeout(HANG_DEADLINE).unwrap_or_else(|_| {
+        Outcome::Panicked(format!(
+            "did not finish within {}s — the reader hung",
+            HANG_DEADLINE.as_secs()
+        ))
+    })
+}
+
+fn outcome_on_this_thread(path: &Path, format: Option<&str>, metadata_only: bool) -> Outcome {
     let result = catch_unwind(AssertUnwindSafe(|| {
         let registry = default_registry();
         let source = Source::Local(path.to_path_buf());

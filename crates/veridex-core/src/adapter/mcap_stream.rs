@@ -358,4 +358,101 @@ mod tests {
         );
         assert_eq!(streamed, in_memory);
     }
+
+    /// Corrupt a demo recording at random — flipped bytes, truncations — and the streamed reader
+    /// must agree with the in-memory one on every input: the same messages up to the same point, and
+    /// an error exactly where it errs. Deterministic (a fixed xorshift seed), so a failure reproduces.
+    #[test]
+    fn a_corrupted_recording_reads_the_same_streamed_as_in_memory() {
+        fn in_memory(bytes: &[u8]) -> (Vec<Seen>, bool) {
+            let Ok(stream) = mcap::MessageStream::new(bytes) else {
+                return (Vec::new(), true);
+            };
+            let mut seen = Vec::new();
+            for m in stream {
+                match m {
+                    Ok(m) => seen.push((
+                        m.channel.topic.clone(),
+                        m.channel.schema.as_ref().map(|s| s.name.clone()),
+                        m.sequence,
+                        m.log_time,
+                        m.publish_time,
+                        m.data.into_owned(),
+                    )),
+                    Err(_) => return (seen, true),
+                }
+            }
+            (seen, false)
+        }
+        fn streamed(bytes: &[u8]) -> (Vec<Seen>, bool) {
+            let mut reader = McapFileReader::new(std::io::Cursor::new(bytes));
+            let mut seen = Vec::new();
+            loop {
+                match reader.next_item() {
+                    Ok(Some(McapItem::Message(m))) => seen.push((
+                        m.channel.topic.clone(),
+                        m.channel.schema.as_ref().map(|s| s.name.clone()),
+                        m.sequence,
+                        m.log_time,
+                        m.publish_time,
+                        m.data.into_owned(),
+                    )),
+                    Ok(Some(_)) => {}
+                    Ok(None) => return (seen, false),
+                    Err(_) => return (seen, true),
+                }
+            }
+        }
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut state = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let (mut errored, mut refused) = (0, 0);
+        for variant in veridex_demo::mcap::VARIANTS.iter().take(4) {
+            let path = dir.path().join(format!("{variant}.mcap"));
+            veridex_demo::mcap::write(&path, variant).expect("write");
+            let clean = std::fs::read(&path).expect("read");
+            for case in 0..150 {
+                let mut bytes = clean.clone();
+                if case % 3 == 0 {
+                    bytes.truncate((next() % bytes.len() as u64) as usize);
+                } else {
+                    for _ in 0..=(next() % 4) {
+                        let at = (next() % bytes.len() as u64) as usize;
+                        bytes[at] ^= 1 << (next() % 8);
+                    }
+                }
+                // What every ingest runs first: a chunk declaring an absurd expansion is refused
+                // here, before either reader is pointed at it (the `mcap` crate reserves a chunk's
+                // declared size up front, so it would abort the process on one).
+                let mut budget = crate::adapter::DecompressionBudget::new(
+                    &crate::adapter::IngestOptions::default(),
+                    bytes.len() as u64,
+                );
+                if super::super::mcap::validate_chunks(
+                    std::io::Cursor::new(&bytes),
+                    bytes.len() as u64,
+                    "mcap",
+                    &mut budget,
+                )
+                .is_err()
+                {
+                    refused += 1;
+                    continue;
+                }
+                let expected = in_memory(&bytes);
+                errored += usize::from(expected.1);
+                assert_eq!(streamed(&bytes), expected, "{variant} case {case}");
+            }
+        }
+        assert!(
+            errored > 50,
+            "the corruptions reached the parser: {errored} errored, {refused} refused by the walk first"
+        );
+    }
 }

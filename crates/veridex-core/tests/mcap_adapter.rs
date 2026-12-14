@@ -4208,3 +4208,46 @@ fn the_imu_and_the_odometry_are_compared_end_to_end_and_a_railed_gyro_parts_them
         findings[0].message
     );
 }
+
+/// A chunk that declares more uncompressed bytes than its stream holds is refused by name, and
+/// promptly. The `mcap` crate's zstd reader waits for the declared size and spins forever on a
+/// stream that ends short of it: one flipped bit in `uncompressed_size` hung `veridex check` on a
+/// 1.8 KB file. Run on a thread with a deadline, so a regression fails here instead of hanging the
+/// suite.
+#[test]
+fn a_chunk_that_unpacks_short_of_its_declared_size_is_refused_rather_than_hanging_the_reader() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("short.mcap");
+    veridex_demo::mcap::write(&path, "stuck").unwrap();
+    let mut bytes = std::fs::read(&path).unwrap();
+    // The first Chunk record (opcode 0x06) after the magic: its body opens with start(8), end(8),
+    // then uncompressed_size(8). Declare far more than the zstd stream unpacks to.
+    let mut at = 8usize;
+    let chunk = loop {
+        let len = u64::from_le_bytes(bytes[at + 1..at + 9].try_into().unwrap()) as usize;
+        if bytes[at] == 0x06 {
+            break at;
+        }
+        at += 9 + len;
+    };
+    let size_at = chunk + 9 + 16;
+    let declared = u64::from_le_bytes(bytes[size_at..size_at + 8].try_into().unwrap());
+    bytes[size_at..size_at + 8].copy_from_slice(&(declared + 50_000).to_le_bytes());
+    std::fs::write(&path, &bytes).unwrap();
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    let source = veridex_core::adapter::Source::Local(path.clone());
+    std::thread::spawn(move || {
+        let out = veridex_core::adapter::mcap::McapAdapter
+            .ingest(&source, &veridex_core::adapter::IngestOptions::default());
+        let _ = tx.send(out.map(|_| ()).map_err(|e| e.to_string()));
+    });
+    let out = rx
+        .recv_timeout(std::time::Duration::from_secs(30))
+        .expect("the ingest finished rather than spinning on the short chunk");
+    let err = out.expect_err("a short chunk is refused");
+    assert!(
+        err.contains("produces only"),
+        "refused by name, as unpacking short of its declaration: {err}"
+    );
+}

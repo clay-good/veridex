@@ -380,6 +380,14 @@ fn validate_one_chunk(
              more; the chunk is corrupt and decompressing it would not terminate at the declared \
              size"
         ))),
+        // Fewer is corrupt too, and not harmlessly: the `mcap` crate's zstd reader waits for the
+        // declared size, and a stream that ends short of it leaves that reader spinning forever on
+        // no progress. One flipped bit in a chunk header's `uncompressed_size` hung `veridex check`
+        // on a 1.8 KB file, at full CPU, with no finding and no exit.
+        Ok((n, _)) if n < declared => Err(refuse(format!(
+            "a chunk declares {declared} uncompressed bytes but its compressed stream produces \
+             only {n}; the chunk is corrupt"
+        ))),
         Ok((_, unpacked)) => validate_inner_records(&unpacked, declared, refuse),
         Err(e) => Err(refuse(format!(
             "a chunk's compressed stream is corrupt and could not be decompressed: {e}"

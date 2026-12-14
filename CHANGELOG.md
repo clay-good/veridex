@@ -214,6 +214,19 @@ change. Runs end-to-end: ingest → validate → score → report → sign.
 
 ### Fixed
 
+- **A corrupted MCAP chunk could hang `veridex check` forever.** If a chunk's header declared more
+  uncompressed bytes than its zstd stream holds, the `mcap` crate's reader waited for the missing
+  output and spun at full CPU indefinitely, with no finding and no exit. One flipped bit did it, on a
+  1.8 KB file. This predates the streaming reader; the build before it hangs on the same file.
+  Veridex's chunk walk now refuses such a chunk by name ("declares N uncompressed bytes but its
+  compressed stream produces only M"), before the reader sees it. The `.mcap` shards of a rosbag2 bag
+  are covered too.
+  - Found by a new differential test that corrupts demo recordings 600 ways and requires the
+    streaming and in-memory readers to agree.
+  - A regression test runs the ingest under a 30-second deadline. Without the fix it fails on the
+    deadline instead of hanging the suite.
+  - The corruption sweeps now give every damaged source a 20-second deadline and report a hang as a
+    failure. Before, they caught only panics.
 - **A real rig log came back as 42,787 warnings, 42,779 of them timeline gaps that were not gaps.**
   Run on a public Tesla Model 3 ROS 2 recording (1.1 GB of LiDAR, IMU, GNSS, RTCM and CAN), `TEMPORAL.GAP`
   measured every stream against its own median interval. On a CAN topic that multiplexes many message
