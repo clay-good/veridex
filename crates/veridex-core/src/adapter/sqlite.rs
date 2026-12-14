@@ -748,4 +748,101 @@ mod tests {
         assert!(compared >= 10, "{compared} fixtures");
         assert!(overflowed, "the overflow-chain fixture was read");
     }
+
+    /// A fixed xorshift stream, so a failing case reproduces from its index.
+    fn xorshift(mut state: u64) -> impl FnMut() -> u64 {
+        move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        }
+    }
+
+    /// Damage `clean` once: a truncation every third case, else one to four flipped bits.
+    fn corrupt(clean: &[u8], case: usize, next: &mut impl FnMut() -> u64) -> Vec<u8> {
+        let mut bytes = clean.to_vec();
+        if case % 3 == 0 {
+            bytes.truncate((next() % bytes.len() as u64) as usize);
+        } else {
+            for _ in 0..=(next() % 4) {
+                let at = (next() % bytes.len() as u64) as usize;
+                bytes[at] ^= 1 << (next() % 8);
+            }
+        }
+        bytes
+    }
+
+    /// Run `f` with a deadline, so a reader that spins forever fails the test instead of hanging it.
+    fn within_deadline<T: Send + 'static>(
+        what: String,
+        f: impl FnOnce() -> T + Send + 'static,
+    ) -> T {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(f());
+        });
+        rx.recv_timeout(std::time::Duration::from_secs(20))
+            .unwrap_or_else(|_| panic!("{what}: did not finish within 20s — the reader hung"))
+    }
+
+    /// Random damage to every `.db3` fixture: read page by page from a file, each must scan exactly
+    /// as it does from memory, error for error.
+    #[test]
+    fn a_corrupted_database_scans_the_same_from_its_file_as_in_memory() {
+        fn scan(
+            db: Result<SqliteDb<'_>, SqliteError>,
+        ) -> Result<Vec<(u32, i64, Vec<Value>)>, String> {
+            let db = db.map_err(|e| e.to_string())?;
+            let mut roots = vec![SCHEMA_ROOT_PAGE];
+            let mut rows = Vec::new();
+            let mut i = 0;
+            while let Some(&root) = roots.get(i) {
+                i += 1;
+                if roots.len() > 64 {
+                    break;
+                }
+                db.scan_table(root, &mut |rowid, cols| {
+                    if root == SCHEMA_ROOT_PAGE {
+                        if let Some(r) = cols.get(3).and_then(Value::as_int) {
+                            if r > 0 && r < 1 << 20 && !roots.contains(&(r as u32)) {
+                                roots.push(r as u32);
+                            }
+                        }
+                    }
+                    rows.push((root, rowid, cols.to_vec()));
+                    Ok(())
+                })
+                .map_err(|e| e.to_string())?;
+            }
+            Ok(rows)
+        }
+        let dir = tempfile::tempdir().expect("tempdir");
+        let fixtures = std::path::Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/rosbag2"
+        ));
+        let mut next = xorshift(0x9E37_79B9_7F4A_7C15);
+        let mut errored = 0;
+        for name in ["small_rig.db3", "overflow.db3", "local_limit.db3"] {
+            let clean = std::fs::read(fixtures.join(name)).expect("fixture");
+            for case in 0..150 {
+                let bytes = corrupt(&clean, case, &mut next);
+                let path = dir.path().join(format!("{case}-{name}"));
+                std::fs::write(&path, &bytes).expect("write");
+                let what = format!("{name} case {case}");
+                let (in_memory, from_file) = within_deadline(what.clone(), move || {
+                    let in_memory = scan(SqliteDb::open(&bytes));
+                    let file = std::fs::File::open(&path).expect("open");
+                    (in_memory, scan(SqliteDb::open_file(file)))
+                });
+                errored += usize::from(in_memory.is_err());
+                assert_eq!(from_file, in_memory, "{what}");
+            }
+        }
+        assert!(
+            errored > 30,
+            "the corruptions reached the parser: {errored}"
+        );
+    }
 }

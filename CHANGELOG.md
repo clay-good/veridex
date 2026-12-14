@@ -227,6 +227,10 @@ change. Runs end-to-end: ingest → validate → score → report → sign.
     deadline instead of hanging the suite.
   - The corruption sweeps now give every damaged source a 20-second deadline and report a hang as a
     failure. Before, they caught only panics.
+  - The same differential test now covers the other three readers this release rewrote: ROS 1 bags
+    (streamed vs in memory), SQLite `.db3` (page by page vs in memory) and MF4 (sparse image vs
+    whole, metadata-only and full). Each case runs under a deadline. Together they run 2,000+
+    corrupted inputs in about 15 seconds.
 - **A real rig log came back as 42,787 warnings, 42,779 of them timeline gaps that were not gaps.**
   Run on a public Tesla Model 3 ROS 2 recording (1.1 GB of LiDAR, IMU, GNSS, RTCM and CAN), `TEMPORAL.GAP`
   measured every stream against its own median interval. On a CAN topic that multiplexes many message
@@ -334,8 +338,10 @@ change. Runs end-to-end: ingest → validate → score → report → sign.
 - **`--metadata-only` describes an MF4 of any size.** It used to read the whole file even though it
   reads no sample, so an MF4 over `--max-source-bytes` could not be described at all. The refusal named
   no way out, because there was none. A metadata-only run now walks the block graph by seeks. It holds
-  the eight metadata block kinds the reader parses in full, and only the 24-byte header and the links
-  of every other block, so a gigabyte `##DT` costs 24 bytes. The size ceiling no longer applies to
+  every reachable block in full except the bulk ones (samples, data lists, embedded files), which keep
+  only their 24-byte header and links, so a gigabyte `##DT` costs 24 bytes. A first version read in
+  full only the eight block kinds the reader parses, which dropped every channel after one whose id
+  was corrupted. A randomized differential test caught that before release. The size ceiling no longer applies to
   it. A full read is still refused over the ceiling, and its error now points at `--metadata-only`.
   A parity test describes every demo measurement from both the sparse image and the whole file and
   requires the same result.

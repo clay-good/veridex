@@ -1361,4 +1361,99 @@ mod tests {
         assert!(full.unread.is_empty(), "{:?}", notes(&full));
         assert!(full.messages.values().any(|acc| !acc.msgs.is_empty()));
     }
+
+    /// A fixed xorshift stream, so a failing case reproduces from its index.
+    fn xorshift(mut state: u64) -> impl FnMut() -> u64 {
+        move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        }
+    }
+
+    /// Damage `clean` once: a truncation every third case, else one to four flipped bits.
+    fn corrupt(clean: &[u8], case: usize, next: &mut impl FnMut() -> u64) -> Vec<u8> {
+        let mut bytes = clean.to_vec();
+        if case % 3 == 0 {
+            bytes.truncate((next() % bytes.len() as u64) as usize);
+        } else {
+            for _ in 0..=(next() % 4) {
+                let at = (next() % bytes.len() as u64) as usize;
+                bytes[at] ^= 1 << (next() % 8);
+            }
+        }
+        bytes
+    }
+
+    /// Run `f` with a deadline, so a reader that spins forever fails the test instead of hanging it.
+    fn within_deadline<T: Send + 'static>(
+        what: String,
+        f: impl FnOnce() -> T + Send + 'static,
+    ) -> T {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(f());
+        });
+        rx.recv_timeout(std::time::Duration::from_secs(20))
+            .unwrap_or_else(|_| panic!("{what}: did not finish within 20s — the reader hung"))
+    }
+
+    /// Random damage, not just truncation: the streamed walk must agree with the in-memory one on
+    /// every corrupted bag — messages, recorder and every disclosure note.
+    #[test]
+    fn a_corrupted_bag_reads_the_same_streamed_as_in_memory() {
+        type Read = Result<
+            (
+                Vec<String>,
+                Option<String>,
+                Vec<(String, Vec<(i64, [u8; 32])>)>,
+            ),
+            String,
+        >;
+        fn read(records: &[u8], streamed: bool) -> Read {
+            let options = IngestOptions::default();
+            let mut walk = Walk::default();
+            let out = if streamed {
+                walk.top_records(
+                    &mut std::io::Cursor::new(records),
+                    records.len() as u64,
+                    &options,
+                )
+            } else {
+                walk.records(records, &options, true)
+            };
+            out.map_err(|e| e.to_string())?;
+            Ok((
+                notes(&walk),
+                walk.recorder.clone(),
+                walk.messages
+                    .iter()
+                    .map(|(n, a)| (n.clone(), a.msgs.clone()))
+                    .collect(),
+            ))
+        }
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut next = xorshift(0x2545_F491_4F6C_DD1D);
+        let mut differed_from_clean = 0;
+        for variant in veridex_demo::rosbag1::VARIANTS {
+            let path = dir.path().join(format!("{variant}.bag"));
+            veridex_demo::rosbag1::write(&path, variant).expect("write");
+            let clean = std::fs::read(&path).expect("read");
+            let pristine = read(&clean[MAGIC.len()..], false);
+            for case in 0..200 {
+                let bytes = corrupt(&clean, case, &mut next);
+                let Some(records) = bytes.get(MAGIC.len()..).map(<[u8]>::to_vec) else {
+                    continue;
+                };
+                let what = format!("{variant} case {case}");
+                let (whole, streamed) = within_deadline(what.clone(), move || {
+                    (read(&records, false), read(&records, true))
+                });
+                differed_from_clean += usize::from(whole != pristine);
+                assert_eq!(streamed, whole, "{what}");
+            }
+        }
+        assert!(differed_from_clean > 100, "{differed_from_clean}");
+    }
 }

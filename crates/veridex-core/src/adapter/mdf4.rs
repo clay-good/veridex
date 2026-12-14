@@ -90,9 +90,9 @@ pub struct Mdf4Adapter;
 /// The bytes of an MF4 file, as the block readers see them: by absolute offset, `get` and `len`
 /// exactly as a slice of the whole file would answer — without the whole file.
 ///
-/// The image holds the identification block, every metadata block this reader parses (`##HD`,
-/// `##DG`, `##CG`, `##CN`, `##CC`, `##TX`, `##MD`, `##SI`) in full, and only the header and links of
-/// anything else they link to — a `##DT` holding gigabytes of samples costs its 24 bytes. A range
+/// The image holds the identification block and every block reachable from the header in full,
+/// except the bulk blocks ([`BULK_BLOCKS`]: samples, data lists, embedded files), of which it keeps
+/// only the header and links — a `##DT` holding gigabytes of samples costs its 24 bytes. A range
 /// outside what was read is `None`, the same answer a slice gives for a range past its end, and the
 /// metadata path asks for no such range. So `--metadata-only` describes an MF4 of any size.
 ///
@@ -115,9 +115,14 @@ pub(super) enum Image {
 /// The block ids [`Image::data_image`] reads in full: every block `resolve_records` decodes.
 const DATA_BLOCKS: [&[u8; 4]; 4] = [b"##DT", b"##DZ", b"##DL", b"##HL"];
 
-/// The block ids [`Image::Sparse`] reads in full: every block the metadata path parses.
-const METADATA_BLOCKS: [&[u8; 4]; 8] = [
-    b"##HD", b"##DG", b"##CG", b"##CN", b"##CC", b"##TX", b"##MD", b"##SI",
+/// The block ids a metadata image does **not** read in full: the ones that hold samples or embedded
+/// files, which can be gigabytes and which the metadata path never parses. Everything else is read
+/// whole and its links followed — including a block whose id a corrupt file has damaged, because
+/// the parser still follows such a block's links (a `##CN` with a flipped id still names the next
+/// channel), and an image that stopped there would lose every channel after it.
+const BULK_BLOCKS: [&[u8; 4]; 12] = [
+    b"##DT", b"##DZ", b"##DL", b"##HL", b"##LD", b"##SD", b"##RD", b"##DV", b"##DI", b"##RV",
+    b"##RI", b"##AT",
 ];
 
 /// The most metadata a sparse image will hold. Real block trees are kilobytes to a few megabytes; a
@@ -165,7 +170,13 @@ impl Image {
         let mut id = vec![0u8; len.min(64) as usize];
         file.seek(SeekFrom::Start(0)).map_err(io)?;
         file.read_exact(&mut id).map_err(io)?;
-        let mut blocks = walk_blocks(&mut file, len, 64, &METADATA_BLOCKS, MAX_SPARSE_BYTES)?;
+        let mut blocks = walk_blocks(
+            &mut file,
+            len,
+            64,
+            |id| !BULK_BLOCKS.iter().any(|b| **b == *id),
+            MAX_SPARSE_BYTES,
+        )?;
         blocks.insert(0, id);
         Ok(Image::Sparse {
             len,
@@ -190,7 +201,13 @@ impl Image {
         };
         let mut file = file.borrow_mut();
         // Bounded by the file: every block is read once, and each must fit inside it.
-        let blocks = walk_blocks(&mut *file, *len, at, &DATA_BLOCKS, u64::MAX)?;
+        let blocks = walk_blocks(
+            &mut *file,
+            *len,
+            at,
+            |id| DATA_BLOCKS.iter().any(|b| **b == *id),
+            u64::MAX,
+        )?;
         Ok(Some(Image::Sparse {
             len: *len,
             blocks,
@@ -231,15 +248,15 @@ impl Image {
     }
 }
 
-/// Walk the block graph from `start` by seeks: a block whose id is in `full_ids` is read whole and
-/// its links followed; any other is read as its header and links alone, and not followed. Each
+/// Walk the block graph from `start` by seeks: a block whose id `read_full` accepts is read whole
+/// and its links followed; any other is read as its header and links alone, and not followed. Each
 /// offset once, each block validated as `block_header` validates it, and no more than `cap` bytes
 /// held in all.
 fn walk_blocks<R: Read + std::io::Seek>(
     file: &mut R,
     len: u64,
     start: u64,
-    full_ids: &[&[u8; 4]],
+    read_full: impl Fn(&[u8]) -> bool,
     cap: u64,
 ) -> Result<std::collections::BTreeMap<u64, Vec<u8>>, IngestError> {
     use std::io::SeekFrom;
@@ -272,7 +289,7 @@ fn walk_blocks<R: Read + std::io::Seek>(
         if links_end > at.saturating_add(length) || !fits {
             continue;
         }
-        let full = full_ids.iter().any(|m| **m == header[0..4]);
+        let full = read_full(&header[0..4]);
         let keep = if full { length } else { links_end - at };
         held = held.saturating_add(keep);
         if held > cap {
@@ -3100,5 +3117,93 @@ mod sparse_image_tests {
             panic!("a sparse image");
         };
         assert_eq!(blocks.len(), 2);
+    }
+
+    /// A fixed xorshift stream, so a failing case reproduces from its index.
+    fn xorshift(mut state: u64) -> impl FnMut() -> u64 {
+        move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        }
+    }
+
+    /// Damage `clean` once: a truncation every third case, else one to four flipped bits.
+    fn corrupt(clean: &[u8], case: usize, next: &mut impl FnMut() -> u64) -> Vec<u8> {
+        let mut bytes = clean.to_vec();
+        if case % 3 == 0 {
+            bytes.truncate((next() % bytes.len() as u64) as usize);
+        } else {
+            for _ in 0..=(next() % 4) {
+                let at = (next() % bytes.len() as u64) as usize;
+                bytes[at] ^= 1 << (next() % 8);
+            }
+        }
+        bytes
+    }
+
+    /// Run `f` with a deadline, so a reader that spins forever fails the test instead of hanging it.
+    fn within_deadline<T: Send + 'static>(
+        what: String,
+        f: impl FnOnce() -> T + Send + 'static,
+    ) -> T {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(f());
+        });
+        rx.recv_timeout(std::time::Duration::from_secs(20))
+            .unwrap_or_else(|_| panic!("{what}: did not finish within 20s — the reader hung"))
+    }
+
+    /// Random damage to every demo measurement, read both ways — metadata-only and in full — must
+    /// come out the same from the sparse image as from the whole file, refusal for refusal.
+    #[test]
+    fn a_corrupted_measurement_reads_the_same_from_the_sparse_image_as_whole() {
+        fn attempt(
+            path: &std::path::Path,
+            whole: bool,
+            metadata_only: bool,
+        ) -> Result<Ingested, String> {
+            FORCE_WHOLE.with(|f| f.set(whole));
+            let options = IngestOptions {
+                metadata_only,
+                ..Default::default()
+            };
+            let out = Mdf4Adapter
+                .ingest(&Source::Local(path.to_path_buf()), &options)
+                .map_err(|e| e.to_string());
+            FORCE_WHOLE.with(|f| f.set(false));
+            out
+        }
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut next = xorshift(0xD1B5_4A32_D192_ED03);
+        let mut refused = 0;
+        for variant in veridex_demo::mf4::VARIANTS {
+            let clean_path = dir.path().join(format!("{variant}.mf4"));
+            veridex_demo::mf4::write(&clean_path, variant).expect("write");
+            let clean = std::fs::read(&clean_path).expect("read");
+            for case in 0..120 {
+                let bytes = corrupt(&clean, case, &mut next);
+                let path = dir.path().join(format!("{variant}-{case}.mf4"));
+                std::fs::write(&path, &bytes).expect("write");
+                for metadata_only in [true, false] {
+                    let what = format!("{variant} case {case} metadata_only={metadata_only}");
+                    let p = path.clone();
+                    let (sparse, whole) = within_deadline(what.clone(), move || {
+                        (
+                            attempt(&p, false, metadata_only),
+                            attempt(&p, true, metadata_only),
+                        )
+                    });
+                    refused += usize::from(whole.is_err());
+                    assert_eq!(sparse, whole, "{what}");
+                }
+            }
+        }
+        assert!(
+            refused > 20,
+            "the corruptions reached the parser: {refused}"
+        );
     }
 }
