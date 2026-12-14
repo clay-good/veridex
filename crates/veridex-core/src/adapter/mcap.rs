@@ -116,6 +116,8 @@ pub(crate) fn infer_modality(schema_name: &str, topic: &str) -> Modality {
 /// A stream being accumulated during ingestion.
 struct StreamBuilder {
     modality: Modality,
+    /// The topic, shared by every frame of the stream.
+    uri: std::sync::Arc<str>,
     frames: Vec<Frame>,
     /// From the channel's `offered_qos_profiles` metadata, when rosbag2's MCAP writer recorded one.
     latched: Option<bool>,
@@ -625,6 +627,7 @@ impl Adapter for McapAdapter {
                     gnss_travel: Default::default(),
                     imu_rotation: Default::default(),
                     modality: infer_modality(schema_name, &topic),
+                    uri: topic.as_str().into(),
                     frames: Vec::new(),
                     // rosbag2's MCAP writer carries each publisher's QoS on the channel, so a bag
                     // stored as MCAP declares a latched topic exactly as the `.db3` one does — and
@@ -645,7 +648,7 @@ impl Adapter for McapAdapter {
             builder.frames.push(Frame {
                 ts,
                 value_ref: ValueRef {
-                    uri: topic.clone(),
+                    uri: builder.uri.clone(),
                     byte_offset: None,
                     byte_len: Some(message.data.len() as u64),
                     // Fingerprint the raw message bytes (a hash, not a decode of the payload). This

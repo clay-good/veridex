@@ -113,7 +113,7 @@ fn every_sensor_becomes_a_stream_on_one_clock_with_its_own_timestamps() {
     );
     // A frame points at the sample file it came from, relative to the drive.
     assert_eq!(
-        camera.frames[0].value_ref.uri,
+        &*camera.frames[0].value_ref.uri,
         "image_00/data/0000000000.png"
     );
     assert!(

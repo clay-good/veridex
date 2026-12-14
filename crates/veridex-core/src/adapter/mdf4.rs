@@ -2620,6 +2620,7 @@ fn decode_channel_group(
         // summarized over that tenth, and a reader given the summary and not the count cannot tell
         // it from a channel measured throughout.
         let mut invalidated = 0usize;
+        let uri: std::sync::Arc<str> = format!("mf4:{}", channel.name).into();
         for (i, ts) in timestamps.iter().enumerate() {
             let record = &records[i * record_len..(i + 1) * record_len];
             if !channel.sample_is_valid(record, data_bytes) {
@@ -2633,7 +2634,7 @@ fn decode_channel_group(
             frames.push(Frame {
                 ts,
                 value_ref: ValueRef {
-                    uri: format!("mf4:{}", channel.name),
+                    uri: uri.clone(),
                     byte_offset: None,
                     byte_len: None,
                     // Fingerprint the physical value, matching the other adapters: the CDM hash is

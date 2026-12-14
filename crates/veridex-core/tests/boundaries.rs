@@ -518,7 +518,7 @@ fn near_duplicate_pair(total: usize, shared: usize) -> Dataset {
             .map(|i| Frame {
                 ts: i as i64 * 1_000_000,
                 value_ref: ValueRef {
-                    uri: format!("{tag}/{i}"),
+                    uri: format!("{tag}/{i}").into(),
                     byte_offset: None,
                     byte_len: None,
                     // Shared frames carry identical hashes; the rest are unique per episode.
@@ -650,7 +650,7 @@ fn frozen_dataset(episodes: usize, frozen: usize, frames: usize) -> Dataset {
             .map(|i| Frame {
                 ts: i as i64 * 1_000_000,
                 value_ref: ValueRef {
-                    uri: format!("ep{ep}/{i}"),
+                    uri: format!("ep{ep}/{i}").into(),
                     byte_offset: None,
                     byte_len: None,
                     content_hash: Some(hash_bytes(ep as u8, if still { 0 } else { i as u8 })),
@@ -793,7 +793,7 @@ fn shared_frame_dataset(episodes: usize, frames: usize, shared: usize) -> Datase
                     .map(|i| Frame {
                         ts: i as i64 * 1_000_000,
                         value_ref: ValueRef {
-                            uri: format!("ep{ep}/{i}"),
+                            uri: format!("ep{ep}/{i}").into(),
                             byte_offset: None,
                             byte_len: None,
                             content_hash: Some(if i < shared {

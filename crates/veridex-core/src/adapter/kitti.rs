@@ -820,7 +820,7 @@ fn ingest_drive(path: &Path, options: &IngestOptions) -> Result<Ingested, Ingest
             frames.push(Frame {
                 ts: *ts,
                 value_ref: ValueRef {
-                    uri,
+                    uri: uri.into(),
                     byte_offset: None,
                     byte_len: None,
                     content_hash,

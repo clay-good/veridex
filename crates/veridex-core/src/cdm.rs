@@ -1163,7 +1163,11 @@ pub struct Frame {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ValueRef {
     /// The backing store for the value (a shard path, an MCAP channel, etc.).
-    pub uri: String,
+    ///
+    /// Shared, not owned: every frame of a stream names the same store, and one heap string per
+    /// frame was a third of what a frame cost in memory. Clone the stream's `Arc` rather than
+    /// formatting the name again.
+    pub uri: std::sync::Arc<str>,
     /// Byte offset of the value within `uri`, if applicable.
     pub byte_offset: Option<u64>,
     /// Byte length of the value, if known.

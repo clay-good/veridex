@@ -193,6 +193,7 @@ impl Adapter for Rosbag1Adapter {
             // hold later messages but nothing in the format promises it.
             acc.msgs.sort_by_key(|(ts, _)| *ts);
             budget.take(FORMAT_ID, acc.msgs.len() as u64)?;
+            let uri: std::sync::Arc<str> = format!("rosbag1:{name}").into();
             let frames: Vec<Frame> = acc
                 .msgs
                 .iter()
@@ -202,7 +203,7 @@ impl Adapter for Rosbag1Adapter {
                     Frame {
                         ts: *ts,
                         value_ref: ValueRef {
-                            uri: format!("rosbag1:{name}"),
+                            uri: uri.clone(),
                             byte_offset: None,
                             byte_len: None,
                             content_hash: Some(*hash),

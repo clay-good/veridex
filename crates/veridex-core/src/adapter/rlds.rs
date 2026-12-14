@@ -1808,7 +1808,7 @@ fn build_episode(
         let elem = leaf.elem_len.expect("checked above") as usize;
         // One `uri` per stream, shared by its frames: it is identical for every step, and a separate
         // heap string per frame turned a 2 MB shard into hundreds of megabytes.
-        let uri = format!("{shard_uri}#{ordinal}/{}", leaf.path);
+        let uri: std::sync::Arc<str> = format!("{shard_uri}#{ordinal}/{}", leaf.path).into();
         let mut accum = super::stats::FeatureAccum::default();
         let frames = (0..steps as usize)
             .map(|step| {

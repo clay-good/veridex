@@ -1222,7 +1222,7 @@ fn build_stream(
         });
     }
 
-    let uri = format!("{store_name}#{}", entry.path);
+    let uri: std::sync::Arc<str> = format!("{store_name}#{}", entry.path).into();
     let mut frames = Vec::with_capacity(count.min(1 << 20) as usize);
     let mut accum = FeatureAccum::default();
     let mut scalars: Vec<Option<f64>> = Vec::new();

@@ -297,6 +297,12 @@ change. Runs end-to-end: ingest → validate → score → report → sign.
   reader that hands over one byte per call, and requires the same messages. `--max-source-bytes`
   still applies to MCAP, now as a bound on work rather than on an allocation. MF4 and SQLite rosbag2
   shards are still read whole.
+- **A frame's storage name is shared by its stream, not copied into every frame.** `ValueRef::uri`
+  is now an `Arc<str>` (**API change**: build one with `.into()`, read one with `&*uri`). Every
+  adapter makes one per stream and clones it, instead of formatting a new heap string for each frame.
+  On an MF4 with 7.5 million frames, peak memory fell from 1.29 GB to 1.03 GB. On the real 1.1 GB
+  MCAP drive it fell from 74 MB to 65 MB. JSON and the canonical encoding are unchanged, so every
+  content hash is identical. KITTI is the exception, because each of its frames is its own file.
 - **A full MF4 read holds one data group at a time, not the file.** The read starts from the
   metadata-only block image and fetches each group's sample blocks (`##DT`, `##DZ`, `##DL`, `##HL`)
   from the file when it decodes that group, dropping them afterward. On a 410 MB measurement with ten

@@ -1947,11 +1947,12 @@ impl Adapter for LeRobotAdapter {
                         // always handled a feature absent from a record, and the two must not
                         // disagree about what a vanished feature means.
                         frames: if observed.contains_key(name) || *modality == Modality::Video {
+                            let uri: std::sync::Arc<str> = name.as_str().into();
                             rows.iter()
                                 .map(|(ts, hashes)| Frame {
                                     ts: *ts,
                                     value_ref: ValueRef {
-                                        uri: name.clone(),
+                                        uri: uri.clone(),
                                         byte_offset: None,
                                         byte_len: None,
                                         content_hash: hashes.get(name).copied().flatten(),

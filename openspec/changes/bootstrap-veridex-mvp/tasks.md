@@ -94,7 +94,8 @@ the build plan.
       time too, and a rosbag2 `.db3` a SQLite page at a time (412 MB → 26 MB); an MF4 holds its metadata
       plus one data group at a time (459 MB → 90 MB on ten groups); only a zstd `.db3` is held
       whole, and
-      true streaming of the CDM itself (never materializing every frame) remains a follow-up;
+      a frame's storage name is shared per stream (1.29 GB → 1.03 GB on 7.5M frames); true
+      streaming of the CDM itself (never materializing every frame) remains a follow-up;
       a remote source that is not a readable Hub manifest is **refused** by name rather than silently ignored.
 - [x] **Gate test:** the same logical dataset as LeRobot v3 and MCAP yields equivalent CDMs
       (`tests/lerobot_adapter.rs::same_logical_dataset_yields_equivalent_cdms_across_formats`).

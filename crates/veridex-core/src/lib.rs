@@ -828,7 +828,7 @@ mod proptests {
         (any::<i64>(), "[a-z0-9/._]{0,12}").prop_map(|(ts, uri)| Frame {
             ts,
             value_ref: ValueRef {
-                uri,
+                uri: uri.into(),
                 byte_offset: None,
                 byte_len: None,
                 content_hash: None,

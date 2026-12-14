@@ -230,7 +230,7 @@ fn a_message_payload_is_fingerprinted_byte_for_byte() {
         .find(|s| s.name == "/lidar/points")
         .expect("the lidar stream");
     let first = &lidar.frames[0];
-    assert_eq!(first.value_ref.uri, "/lidar/points");
+    assert_eq!(&*first.value_ref.uri, "/lidar/points");
     assert_eq!(first.value_ref.byte_len, Some(313));
     // Golden, from Python's sqlite3 over the bytes it inserted.
     assert_eq!(

@@ -410,6 +410,8 @@ struct TopicRow {
 struct StreamBuilder {
     modality: Modality,
     ros_type: String,
+    /// The topic, shared by every frame of the stream.
+    uri: std::sync::Arc<str>,
     frames: Vec<Frame>,
     /// From the topic's recorded QoS durability, when it states one unambiguously.
     latched: Option<bool>,
@@ -781,6 +783,7 @@ fn read_db(
                 imu_rotation: Default::default(),
                 modality: super::mcap::infer_modality(&topic.ros_type, &topic.name),
                 ros_type: topic.ros_type.clone(),
+                uri: topic.name.as_str().into(),
                 frames: Vec::new(),
                 latched: topic.latched,
                 point_fields: None,
@@ -791,7 +794,7 @@ fn read_db(
         builder.frames.push(Frame {
             ts,
             value_ref: ValueRef {
-                uri: topic.name.clone(),
+                uri: builder.uri.clone(),
                 byte_offset: None,
                 byte_len: Some(data.len() as u64),
                 // The serialized message's bytes, hashed — never decoded. This is what gives the
@@ -928,6 +931,7 @@ fn read_mcap_shard(
                 imu_rotation: Default::default(),
                 modality: super::mcap::infer_modality(&ros_type, &topic),
                 ros_type: ros_type.clone(),
+                uri: topic.as_str().into(),
                 frames: Vec::new(),
                 latched: message
                     .channel
@@ -942,7 +946,7 @@ fn read_mcap_shard(
         builder.frames.push(Frame {
             ts,
             value_ref: ValueRef {
-                uri: topic.clone(),
+                uri: builder.uri.clone(),
                 byte_offset: None,
                 byte_len: Some(data.len() as u64),
                 content_hash: Some(Sha256::digest(data).into()),

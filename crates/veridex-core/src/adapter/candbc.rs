@@ -650,6 +650,8 @@ impl Adapter for CanDbcAdapter {
 
         // Per signal stream (keyed by "<Message>.<Signal>"), the decoded frames.
         let mut signal_frames: BTreeMap<String, Vec<Frame>> = BTreeMap::new();
+        // One `uri` per CAN id, shared by every frame of the signals it carries.
+        let mut can_uris: BTreeMap<u32, std::sync::Arc<str>> = BTreeMap::new();
         // …and the running statistics over the same decoded values. A CAN signal is the one payload
         // in this crate that is *decoded* rather than fingerprinted — a wheel speed is a number, not
         // an opaque blob — so the statistical family can grade it, and until it did, a log with a
@@ -758,7 +760,10 @@ impl Adapter for CanDbcAdapter {
                 signal_frames.entry(stream_name).or_default().push(Frame {
                     ts: frame.ts_ns,
                     value_ref: ValueRef {
-                        uri: format!("can:0x{:x}", frame.id),
+                        uri: can_uris
+                            .entry(frame.id)
+                            .or_insert_with(|| format!("can:0x{:x}", frame.id).into())
+                            .clone(),
                         byte_offset: None,
                         byte_len: None,
                         content_hash: Some(content_hash),

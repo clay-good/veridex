@@ -2047,7 +2047,7 @@ mod tests {
             s.frames.push(Frame {
                 ts: i as i64,
                 value_ref: ValueRef {
-                    uri: String::new(),
+                    uri: "".into(),
                     byte_offset: None,
                     byte_len: None,
                     content_hash: Some(h),
