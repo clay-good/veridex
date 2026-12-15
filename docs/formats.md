@@ -326,7 +326,10 @@ each), a `sensor_msgs/msg/MagneticField` (the third instrument in the IMU packag
 estimated from), and the one-scalar `sensor_msgs` readings — `Temperature`, `FluidPressure`,
 `RelativeHumidity`, `Illuminance` and `Range`, a bare `std_msgs/msg/Float32` or `Float64` (graded
 as `data`: the type vehicle telemetry is most often published as, and read only from `std_msgs`, with
-the body exactly the one value), a localizer's `geometry_msgs/msg/PoseStamped`,
+the body exactly the one value), a `std_msgs/msg/Float32MultiArray` or `Float64MultiArray`
+(graded element by element as `data[0]`, `data[1]`, …, since the message names none of them; a topic
+whose arrays change width is not summarized and the run says so, and an array wider than 64 elements
+is bulk data rather than a vector, so it is decoded but not graded), a localizer's `geometry_msgs/msg/PoseStamped`,
 `PoseWithCovarianceStamped` and `PointStamped` (graded as values, never taken as the ego
 trajectory: the schema says it is a pose, not whose), a `sensor_msgs/msg/BatteryState`'s
 voltage, temperature, current, charge and percentage, and a `trajectory_msgs/msg/JointTrajectory`'s
@@ -515,7 +518,7 @@ Message **bodies** are decoded, so a `.bag` reaches every family a rosbag2 recor
 dimensions, a `CameraInfo`'s intrinsics and a `TFMessage`'s transform tree into `dataset.calibration`,
 an `Odometry`'s pose into the episode's ego trajectory, and the messages whose whole payload is their
 measurement — `JointState`, `Imu`, `NavSatFix`, `Twist`, `Wrench`, `Range`, the one-reading
-scalars and a bare `std_msgs` float — into the observed values the statistical family grades. The bulk payload (the pixels, the
+scalars and a bare `std_msgs` float or float array — into the observed values the statistical family grades. The bulk payload (the pixels, the
 points) is still only fingerprinted, and a message type with no typed decoder is fingerprinted whole,
 which the run says out loud.
 

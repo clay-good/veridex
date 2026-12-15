@@ -208,12 +208,23 @@ impl FeatureAccum {
 ///
 /// Shared by the MCAP and rosbag2 adapters so the two storage plugins cannot disagree about the same
 /// recording, the same reason [`FeatureAccum`] itself lives here.
+const MIXED_JOINT_SETS: &str =
+    "this topic publishes `JointState` messages under more than one joint \
+     set, and `position[i]` belongs to `name[i]` only within a single message — so no dimension of \
+     this stream is one joint, and its values were not summarized";
+
+const MIXED_ARRAY_WIDTHS: &str =
+    "this topic publishes arrays of more than one width, and the message \
+     names none of their elements — so element `i` need not be the same quantity in every message, \
+     and its values were not summarized";
+
 #[derive(Default, Clone)]
 pub(crate) struct StreamValues {
     accum: FeatureAccum,
     names: Option<Vec<String>>,
     cells: u64,
-    refused: bool,
+    /// Why the stream was refused, once it has been: its values are then not summarized at all.
+    refused: Option<&'static str>,
 }
 
 impl StreamValues {
@@ -226,7 +237,7 @@ impl StreamValues {
     /// pushing against something, so a joint fighting a limit or a gripper stalled on an object was
     /// a measured quantity nothing graded.
     pub(crate) fn push_joint_state(&mut self, sample: super::cdr::JointSample) {
-        if self.refused {
+        if self.refused.is_some() {
             return;
         }
         let super::cdr::JointSample {
@@ -266,7 +277,7 @@ impl StreamValues {
             }
             match &self.names {
                 Some(established) if *established != dims => {
-                    self.refused = true;
+                    self.refused = Some(MIXED_JOINT_SETS);
                     return;
                 }
                 Some(_) => {}
@@ -283,10 +294,33 @@ impl StreamValues {
         self.cells += 1;
     }
 
+    /// Fold in one `std_msgs` multi-array: a vector whose elements the message does not name, so
+    /// they are graded as `data[0]`, `data[1]`, ….
+    ///
+    /// Positional, like a LeRobot feature, and on the same condition: the width is fixed by the first
+    /// message, and a message of another width refuses the stream, because element `i` of a 2-wide
+    /// command and of a 3-wide one need not be the same quantity.
+    pub(crate) fn push_array(&mut self, values: &[f64]) {
+        if self.refused.is_some() {
+            return;
+        }
+        match &self.names {
+            Some(established) if established.len() != values.len() => {
+                self.refused = Some(MIXED_ARRAY_WIDTHS);
+                return;
+            }
+            Some(_) => {}
+            None => self.names = Some((0..values.len()).map(|i| format!("data[{i}]")).collect()),
+        }
+        let cell: Vec<Option<f64>> = values.iter().copied().map(Some).collect();
+        self.accum.push_cell(&cell);
+        self.cells += 1;
+    }
+
     /// Fold in one message whose dimensions are fixed by the message definition itself (an `Imu`),
     /// where there is no publisher-chosen ordering to contradict.
     pub(crate) fn push_fixed(&mut self, values: &[Option<f64>], names: &[&str]) {
-        if self.refused {
+        if self.refused.is_some() {
             return;
         }
         if self.names.is_none() {
@@ -300,15 +334,11 @@ impl StreamValues {
     /// discloses as a coverage hole, because a stream that silently reports nothing reads as a
     /// stream that had nothing to report.
     pub(crate) fn refusal(&self) -> Option<&'static str> {
-        self.refused.then_some(
-            "this topic publishes `JointState` messages under more than one joint set, and \
-             `position[i]` belongs to `name[i]` only within a single message — so no dimension of \
-             this stream is one joint, and its values were not summarized",
-        )
+        self.refused
     }
 
     /// The measured statistics, or `None` where nothing was measured or the stream was refused.
     pub(crate) fn finish(self) -> Option<(FeatureAccum, Option<Vec<String>>)> {
-        (!self.refused && self.cells > 0).then_some((self.accum, self.names))
+        (self.refused.is_none() && self.cells > 0).then_some((self.accum, self.names))
     }
 }

@@ -5272,3 +5272,90 @@ fn a_bare_std_msgs_number_is_measured_and_a_mode_flag_is_not_called_clamped() {
         d.episodes[0].streams[0].observed_body_decodes
     );
 }
+
+/// A `std_msgs/msg/Float32MultiArray` CDR body with no layout dimensions.
+fn float32_array_body(values: &[f32]) -> Vec<u8> {
+    let mut b = vec![0x00, 0x01, 0x00, 0x00];
+    b.extend_from_slice(&0u32.to_le_bytes()); // dim[]
+    b.extend_from_slice(&0u32.to_le_bytes()); // data_offset
+    b.extend_from_slice(&(values.len() as u32).to_le_bytes());
+    for v in values {
+        b.extend_from_slice(&v.to_le_bytes());
+    }
+    b
+}
+
+#[test]
+fn a_drive_command_published_as_a_bare_array_is_graded_per_element() {
+    // A shuttle's `/drive_cmds` is `[speed, steering]` in a `std_msgs/Float32MultiArray`, and was
+    // only fingerprinted: a speed command held at its limit for the whole drive reported nothing.
+    let payloads: Vec<Vec<u8>> = (0..40)
+        .map(|i| {
+            let speed = if i < 30 { 5.5 } else { 1.0 + i as f32 * 0.05 };
+            float32_array_body(&[speed, 0.01 * (i % 7) as f32])
+        })
+        .collect();
+    let d = ingest_bytes(&build_mcap_series(
+        "std_msgs/msg/Float32MultiArray",
+        "/drive_cmds",
+        &payloads,
+    ))
+    .dataset;
+    let stream = &d.episodes[0].streams[0];
+    assert_eq!(
+        stream.dim_names.as_deref(),
+        Some(&["data[0]".to_string(), "data[1]".to_string()][..])
+    );
+    let sat = stream
+        .observed_saturation
+        .expect("the command was measured");
+    assert_eq!(
+        (sat.dim, sat.at_max),
+        (0, 30),
+        "the speed is the pinned one"
+    );
+    let decodes = stream.observed_body_decodes.expect("bodies were tried");
+    assert_eq!((decodes.attempted, decodes.failed), (40, 0));
+    assert!(veridex_core::checks::statistical::Saturation::default()
+        .run(&d)
+        .iter()
+        .any(|f| f.code == "STATISTICAL.SATURATED" && f.message.contains("data[0]")));
+
+    // Element `i` of a 2-wide array and of a 3-wide one need not be the same quantity, so a topic
+    // that changes width is not summarized, and the run says so.
+    let mut mixed = payloads.clone();
+    mixed.push(float32_array_body(&[1.0, 2.0, 3.0]));
+    let ingested = ingest_bytes(&build_mcap_series(
+        "std_msgs/msg/Float32MultiArray",
+        "/drive_cmds",
+        &mixed,
+    ));
+    assert!(ingested.dataset.episodes[0].streams[0]
+        .observed_saturation
+        .is_none());
+    assert!(
+        ingested
+            .report
+            .unread_sources
+            .iter()
+            .any(|u| u.source_path == "/drive_cmds" && u.note.contains("more than one width")),
+        "{:?}",
+        ingested.report.unread_sources
+    );
+
+    // A body whose declared count runs past its end, or that leaves bytes over, is not this message.
+    let mut short = float32_array_body(&[1.0, 2.0]);
+    short.truncate(short.len() - 2);
+    let mut long = float32_array_body(&[1.0, 2.0]);
+    long.extend_from_slice(&[0; 4]);
+    let d = ingest_bytes(&build_mcap_series(
+        "std_msgs/msg/Float32MultiArray",
+        "/bad",
+        &[short, long],
+    ))
+    .dataset;
+    let decodes = d.episodes[0].streams[0]
+        .observed_body_decodes
+        .expect("bodies were tried");
+    assert_eq!((decodes.attempted, decodes.failed), (2, 2));
+}

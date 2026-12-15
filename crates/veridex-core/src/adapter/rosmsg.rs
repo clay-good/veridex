@@ -286,6 +286,17 @@ pub(crate) fn decode_body(
             }
             None => Some(false),
         }
+    } else if let Some(decoded) = super::cdr::decode_std_float_array(ros_type, data, enc) {
+        // A vector the message does not name: a drive command's speed and steering, say.
+        match decoded {
+            Some(values) => {
+                if !values.is_empty() && values.len() <= super::cdr::MAX_ARRAY_DIMS {
+                    t.values.push_array(&values);
+                }
+                Some(true)
+            }
+            None => Some(false),
+        }
     } else if super::mcap::schema_is(ros_type, "Range") {
         // A reading the rangefinder's own window disowns is "nothing there", not a distance.
         match super::cdr::decode_range_value(data, enc) {
@@ -669,6 +680,10 @@ mod tests {
             ),
             ("std_msgs/Float32", vec![F::F32(5.25)]),
             ("std_msgs/Float64", vec![F::F64(50.03)]),
+            (
+                "std_msgs/Float32MultiArray",
+                vec![F::U32(0), F::U32(0), F::U32(2), F::F32(3.3), F::F32(-0.05)],
+            ),
             (
                 "sensor_msgs/Range",
                 vec![

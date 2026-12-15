@@ -1686,6 +1686,61 @@ pub fn decode_std_float(schema_name: &str, data: &[u8], enc: Encoding) -> Option
     Some((r.remaining() == 0).then_some(value))
 }
 
+/// The widest `std_msgs` multi-array graded element by element. A command or a small state vector is
+/// a handful of numbers; an array wider than this is bulk data (an image, a scan), and summarizing it
+/// per element would let one message decide how many accumulators the reader keeps.
+pub const MAX_ARRAY_DIMS: usize = 64;
+
+/// Decode a `std_msgs/Float32MultiArray` or `Float64MultiArray`: a `MultiArrayLayout` (its `dim[]` of
+/// label, size and stride, then `data_offset`), and the `data[]` the layout describes.
+///
+/// The type a drive command is often published as: a shuttle's `/drive_cmds` is `[speed, steering]`.
+/// Returns the elements from `data_offset` on, or `Some(None)` for a body that is not this message.
+pub fn decode_std_float_array(
+    schema_name: &str,
+    data: &[u8],
+    enc: Encoding,
+) -> Option<Option<Vec<f64>>> {
+    let wide = if !schema_name.starts_with("std_msgs/") {
+        return None;
+    } else if super::mcap::schema_is(schema_name, "Float64MultiArray") {
+        true
+    } else if super::mcap::schema_is(schema_name, "Float32MultiArray") {
+        false
+    } else {
+        return None;
+    };
+    let read = || -> Option<Vec<f64>> {
+        let mut r = Reader::new(data, enc)?;
+        // A dimension is at least a 4-byte label length and two `u32`s.
+        let dims = r.u32()? as usize;
+        if dims > data.len() / 12 {
+            return None;
+        }
+        for _ in 0..dims {
+            r.string()?;
+            r.u32()?; // size
+            r.u32()?; // stride
+        }
+        let offset = r.u32()? as usize;
+        let count = r.u32()? as usize;
+        if count > data.len() / if wide { 8 } else { 4 } || offset > count {
+            return None;
+        }
+        let values = (0..count)
+            .map(|_| {
+                if wide {
+                    r.f64()
+                } else {
+                    r.f32().map(f64::from)
+                }
+            })
+            .collect::<Option<Vec<f64>>>()?;
+        (r.remaining() == 0).then(|| values[offset..].to_vec())
+    };
+    Some(read())
+}
+
 /// Decode a `sensor_msgs/msg/Range`: `Header`, `uint8 radiation_type`, `float32 field_of_view`,
 /// `float32 min_range`, `float32 max_range`, `float32 range`.
 ///

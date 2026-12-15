@@ -10,6 +10,13 @@ change. Runs end-to-end: ingest → validate → score → report → sign.
 
 ### Added
 
+- **A `std_msgs/Float32MultiArray` or `Float64MultiArray` is measured element by element.** A drive
+  command is often published this way: a shuttle's `/drive_cmds` is `[speed, steering]`. It was only
+  fingerprinted, so a speed command held at its limit for the whole drive reported nothing. Each
+  element is now graded as `data[0]`, `data[1]`, and so on. A topic whose arrays change width is
+  refused and disclosed, as a `JointState` topic with two joint sets already is, because element `i`
+  need not mean the same thing in both. An array wider than 64 elements is decoded but not graded.
+
 - **A bare `std_msgs/Float32` or `Float64` is measured.** Vehicle telemetry is most often published
   as a bare number: a speed feedback, a steering angle, a battery voltage. These topics were only
   fingerprinted, so a sensor stuck at one value or publishing NaN passed every check. The value now
