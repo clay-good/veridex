@@ -295,6 +295,9 @@ impl Adapter for Rosbag1Adapter {
         };
         // An edge the recording republished with a different pose: a rig whose frames moved, read as
         // one that stood still. Disclosed rather than dropped.
+        if let Some(localization) = walk.moved_frames.take_localization(ego_poses.is_some()) {
+            walk.unmapped.push(localization);
+        }
         if !walk.moved_frames.is_empty() {
             walk.unread.push(UnmappedField {
                 source_path: "tf".into(),

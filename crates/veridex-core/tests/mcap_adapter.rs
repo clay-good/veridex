@@ -4607,3 +4607,291 @@ fn a_nan_setpoint_sent_to_an_arm_controller_is_reported() {
         findings[0].message
     );
 }
+
+/// Build an MCAP from `(schema, topic, sequence, log_time, body)` messages, written in the order
+/// given, one channel per topic.
+fn build_mcap_records(msgs: &[(&str, &str, u32, u64, Vec<u8>)]) -> Vec<u8> {
+    let mut out = Vec::new();
+    {
+        let mut w = mcap::Writer::new(Cursor::new(&mut out)).expect("writer");
+        let mut channels: BTreeMap<String, u16> = BTreeMap::new();
+        for (schema, topic, sequence, log_time, body) in msgs {
+            let channel_id = match channels.get(*topic) {
+                Some(id) => *id,
+                None => {
+                    let sid = w.add_schema(schema, "ros2msg", b"").expect("schema");
+                    let cid = w
+                        .add_channel(sid, topic, "cdr", &BTreeMap::new())
+                        .expect("channel");
+                    channels.insert(topic.to_string(), cid);
+                    cid
+                }
+            };
+            w.write_to_known_channel(
+                &mcap::records::MessageHeader {
+                    channel_id,
+                    sequence: *sequence,
+                    log_time: *log_time,
+                    publish_time: *log_time,
+                },
+                body,
+            )
+            .expect("write");
+        }
+        w.finish().expect("finish");
+    }
+    out
+}
+
+fn ingest_bytes(bytes: &[u8]) -> veridex_core::adapter::Ingested {
+    let path = write_temp_mcap(bytes);
+    McapAdapter
+        .ingest(
+            &Source::Local(path.to_path_buf()),
+            &IngestOptions::default(),
+        )
+        .expect("ingest")
+}
+
+/// A header-first body stamped at `stamp_ns`.
+fn stamped_body(frame: &str, stamp_ns: u64) -> Vec<u8> {
+    let mut b = Cdr::new();
+    b.u32((stamp_ns / 1_000_000_000) as u32);
+    b.u32((stamp_ns % 1_000_000_000) as u32);
+    b.string(frame);
+    b.buf
+}
+
+#[test]
+fn a_counter_shared_by_every_channel_is_not_read_as_each_channel_losing_the_others() {
+    // Two sensors at 10 Hz, interleaved, numbered by one counter for the whole file — what the
+    // nuScenes-to-MCAP converter writes. Each channel holds every other number, and grading them
+    // per channel reported each sensor as having lost half of what it sent.
+    let mut msgs = Vec::new();
+    for k in 0..20u64 {
+        let t = k * 100_000_000;
+        msgs.push((
+            "sensor_msgs/msg/PointCloud2",
+            "/lidar",
+            (2 * k + 1) as u32,
+            t,
+            b"p".to_vec(),
+        ));
+        msgs.push((
+            "sensor_msgs/msg/Imu",
+            "/imu",
+            (2 * k + 2) as u32,
+            t,
+            b"p".to_vec(),
+        ));
+    }
+    let ingested = ingest_bytes(&build_mcap_records(&msgs));
+    for s in &ingested.dataset.episodes[0].streams {
+        assert!(
+            s.observed_sequence.is_none(),
+            "`{}` graded per channel",
+            s.name
+        );
+    }
+    assert!(
+        ingested
+            .report
+            .unmapped_fields
+            .iter()
+            .any(|u| u.source_path == "message.sequence"
+                && u.note.contains("one counter shared by all channels")),
+        "{:#?}",
+        ingested.report.unmapped_fields
+    );
+
+    // Two publishers numbering their own channels reuse the same numbers, so they are graded per
+    // channel — and a real hole in one is still the loss it was.
+    let mut msgs = Vec::new();
+    for k in 1..=20u32 {
+        let t = k as u64 * 100_000_000;
+        msgs.push(("sensor_msgs/msg/PointCloud2", "/lidar", k, t, b"p".to_vec()));
+        if k % 5 != 0 {
+            msgs.push(("sensor_msgs/msg/Imu", "/imu", k, t, b"p".to_vec()));
+        }
+    }
+    let d = ingest_bytes(&build_mcap_records(&msgs)).dataset;
+    let seq = |name: &str| {
+        d.episodes[0]
+            .streams
+            .iter()
+            .find(|s| s.name == name)
+            .and_then(|s| s.observed_sequence)
+            .expect("graded per channel")
+    };
+    assert_eq!(seq("/lidar").missing, 0);
+    assert_eq!(
+        seq("/imu").missing,
+        3,
+        "the three holes before 5, 10 and 15"
+    );
+}
+
+#[test]
+fn stamps_logged_at_one_instant_are_not_a_sensor_clock_stepping_back() {
+    // An IMU at 100 Hz logged as a converter batches it: ten readings at a time, all at the log
+    // time of the batch's end, inside the batch in no particular order. The sensor's clock never
+    // stepped back, and reading neighbours inside a batch said it did on most messages.
+    let order = [3u64, 0, 7, 1, 9, 4, 2, 8, 5, 6];
+    let mut msgs = Vec::new();
+    for batch in 0..5u64 {
+        let logged = (batch + 1) * 100_000_000;
+        for i in order {
+            let stamp = 1_000_000_000 + batch * 100_000_000 + i * 10_000_000;
+            msgs.push((
+                "sensor_msgs/msg/Imu",
+                "/imu",
+                0,
+                logged,
+                stamped_body("imu", stamp),
+            ));
+        }
+    }
+    // A stamp in the third batch earlier than one the second batch already held: a real step back,
+    // still caught.
+    let mut stepped = msgs.clone();
+    stepped[25].4 = stamped_body("imu", 1_000_000_000 + 50_000_000);
+    let regressions = |msgs: &[(&str, &str, u32, u64, Vec<u8>)]| {
+        ingest_bytes(&build_mcap_records(msgs)).dataset.episodes[0].streams[0]
+            .observed_header_stamps
+            .expect("stamps read")
+            .regressions
+    };
+    assert_eq!(regressions(&msgs), 0);
+    assert_eq!(regressions(&stepped), 1);
+}
+
+#[test]
+fn an_overlay_drawn_on_a_camera_is_not_a_camera() {
+    // The nuScenes-to-MCAP converter files each camera's overlays under the camera's own topic.
+    // Typed by the word "image" they were twelve cameras with no frame, no capture time and no
+    // pixels; typed by schema they are drawings for a viewer.
+    let bytes = build_mcap_one_shot(&[
+        (
+            "sensor_msgs/msg/CompressedImage",
+            "/CAM_FRONT/image_rect_compressed",
+            b"p".to_vec(),
+        ),
+        (
+            "visualization_msgs/msg/ImageMarker",
+            "/CAM_FRONT/image_markers_lidar",
+            b"p".to_vec(),
+        ),
+        (
+            "foxglove_msgs/msg/ImageMarkerArray",
+            "/CAM_FRONT/image_markers_annotations",
+            b"p".to_vec(),
+        ),
+        (
+            "foxglove.ImageAnnotations",
+            "/camera/annotations",
+            b"p".to_vec(),
+        ),
+    ]);
+    let d = ingest_bytes(&bytes).dataset;
+    let modality = |name: &str| {
+        d.episodes[0]
+            .streams
+            .iter()
+            .find(|s| s.name == name)
+            .expect("stream")
+            .modality
+    };
+    assert_eq!(
+        modality("/CAM_FRONT/image_rect_compressed"),
+        Modality::Video
+    );
+    assert_eq!(
+        modality("/CAM_FRONT/image_markers_lidar"),
+        Modality::Visualization
+    );
+    assert_eq!(
+        modality("/CAM_FRONT/image_markers_annotations"),
+        Modality::Visualization
+    );
+    assert_eq!(modality("/camera/annotations"), Modality::Visualization);
+    assert!(!Modality::Visualization.is_sensor());
+}
+
+#[test]
+fn a_vehicle_driving_through_the_map_frame_is_not_a_rig_whose_sensors_moved() {
+    // `map -> base_link` republished as the vehicle drives, beside a static `base_link -> lidar`.
+    let tf = |parent: &str, child: &str, x: f64| {
+        let mut b = Cdr::new();
+        b.u32(1);
+        b.header(parent);
+        b.string(child);
+        for v in [x, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0] {
+            b.f64(v);
+        }
+        b.buf
+    };
+    let odom = |x: f64| {
+        let mut b = Cdr::new();
+        b.header("map");
+        b.string("base_link");
+        for v in [x, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0] {
+            b.f64(v);
+        }
+        b.buf
+    };
+    let drive = |moving: (&'static str, &'static str), with_odometry: bool| {
+        let mut msgs = vec![(
+            "tf2_msgs/msg/TFMessage",
+            "/tf_static",
+            0,
+            0,
+            tf("base_link", "lidar", 0.5),
+        )];
+        for k in 0..5u64 {
+            let x = k as f64;
+            msgs.push((
+                "tf2_msgs/msg/TFMessage",
+                "/tf",
+                0,
+                k * 100_000_000,
+                tf(moving.0, moving.1, x),
+            ));
+            if with_odometry {
+                msgs.push((
+                    "nav_msgs/msg/Odometry",
+                    "/odom",
+                    0,
+                    k * 100_000_000,
+                    odom(x),
+                ));
+            }
+        }
+        ingest_bytes(&build_mcap_records(&msgs)).report
+    };
+
+    // The localization moving is the vehicle driving: no sensor is misplaced, and the motion is
+    // read once already, from the odometry.
+    let report = drive(("map", "base_link"), true);
+    assert!(
+        !report.unread_sources.iter().any(|u| u.source_path == "tf"),
+        "{:#?}",
+        report.unread_sources
+    );
+    assert!(
+        report
+            .unmapped_fields
+            .iter()
+            .any(|u| u.source_path == "tf" && u.note.contains("map -> base_link")),
+        "{:#?}",
+        report.unmapped_fields
+    );
+
+    // A sensor's own mount moving is still geometry this read did not keep.
+    let report = drive(("base_link", "lidar_mount"), true);
+    assert!(report.unread_sources.iter().any(|u| u.source_path == "tf"));
+
+    // And with no trajectory read elsewhere, the moving localization is the only account of the
+    // drive — unread, and said so.
+    let report = drive(("map", "base_link"), false);
+    assert!(report.unread_sources.iter().any(|u| u.source_path == "tf"));
+}

@@ -279,6 +279,16 @@ pub enum Modality {
     /// Its content is not lost: it is summarized into [`Stream::observed_diagnostics`], where
     /// `autonomy.reported-health` grades what the components said about themselves.
     Diagnostics,
+    /// A channel drawn **for a viewer**: a `visualization_msgs` marker, an image overlay
+    /// (`foxglove_msgs/ImageMarkerArray`, `foxglove.ImageAnnotations`), a 3D scene update.
+    ///
+    /// Not a sensor, for the reason [`Modality::Calibration`] is not: it is derived from other
+    /// streams for display, not sampled from the world. Typing it by topic name made it one — the
+    /// nuScenes-to-MCAP converter publishes `/CAM_FRONT/image_markers_lidar` beside each camera, and
+    /// the word "image" made twelve overlay topics twelve cameras, each then reported for declaring
+    /// no frame, carrying no capture time and no pixel dimensions. Nothing here is a value to
+    /// summarize either, so the statistical family passes over it.
+    Visualization,
 }
 
 impl Modality {
@@ -297,6 +307,7 @@ impl Modality {
             Modality::EgoPose => "ego-pose",
             Modality::Calibration => "calibration",
             Modality::Diagnostics => "diagnostics",
+            Modality::Visualization => "visualization",
         }
     }
 

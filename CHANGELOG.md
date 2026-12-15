@@ -251,6 +251,35 @@ change. Runs end-to-end: ingest → validate → score → report → sign.
 
 ### Fixed
 
+- **A real multi-sensor recording, checked end to end, turned up five false findings.** nuScenes
+  scene-0061 as ROS 2 MCAP (451 MB: LiDAR, six cameras, five radars, GNSS, IMU, odometry and the
+  vehicle's CAN bus) first came back with 73 findings. 50 of them were wrong, and the raw records
+  showed why.
+  - **A file-wide message counter read as per-sensor loss.** The converter numbers all 30,900
+    messages with one counter, so each channel's numbers have gaps that belong to other channels.
+    37 sensors were reported as losing 99% of their messages. The adapter now detects a counter
+    shared by every channel: no number repeats across channels and their ranges interleave. It
+    discloses that the counter was shared instead of grading each channel on it.
+  - **Batched log times read as clock regressions.** The converter logs each half-second of IMU,
+    odometry and CAN readings at one keyframe time. Within such a batch the messages are in no order
+    the recorder chose. A capture stamp is now compared only with the batch logged before it, and
+    the 2,081 "regressions" are gone.
+  - **The same batches read as a disagreement in how far the vehicle turned.** Odometry poses summed
+    in file order swung back and forth and showed a 90° turn where both sources agree on about 48°.
+    A window whose trajectory holds different poses at one instant is now reported as uncompared.
+  - **Image overlays read as cameras.** `/CAM_FRONT/image_markers_lidar` contains the word "image",
+    so twelve overlay topics were graded as cameras with no frame, no capture time and no pixels.
+    `visualization_msgs` and Foxglove's overlay and scene types now get their own modality,
+    `visualization`, which is not a sensor.
+  - **A vehicle driving through `map` read as rig geometry that went unread.** A moving
+    `map -> base_link` edge is the vehicle's localization, not its sensors moving. When the ego
+    trajectory is already read from odometry, it is now disclosed as an unmapped second account of
+    the drive instead of `COVERAGE.SOURCE_UNREAD`.
+
+  The six remaining errors are real: every camera's `CameraInfo` has zero intrinsics (`k`, `r`,
+  `p`). One radar's ~5% frame loss is real too. The run takes 3.2 s and peaks at 67 MB of
+  resident memory.
+
 - **`AUTONOMY.RIG_SYNC` called a late start "drift."** On the first real rig log, CAN recorded
   from t=0 and the drivers came up 2–3 s later, all ending together on one recorder clock. The
   finding read "a 2955 ms drift", but no clock ran fast. On one clock a span difference is only how

@@ -83,6 +83,11 @@ pub(crate) fn infer_modality(schema_name: &str, topic: &str) -> Modality {
     else if schema_is(schema_name, "DiagnosticArray") {
         Modality::Diagnostics
     }
+    // Drawn for a viewer, from other streams. Typed from the schema, and before the camera test,
+    // because an overlay's topic sits under its camera's (`/CAM_FRONT/image_markers_lidar`).
+    else if is_visualization_schema(schema_name) {
+        Modality::Visualization
+    }
     // Camera imagery.
     else if has("image") || has("camera") || has("compressedimage") || has("video") {
         Modality::Video
@@ -111,6 +116,23 @@ pub(crate) fn infer_modality(schema_name: &str, topic: &str) -> Modality {
         // joint states, generic telemetry
         Modality::ScalarState
     }
+}
+
+/// Whether a schema is a channel drawn for a viewer rather than measured: anything in
+/// `visualization_msgs`, and Foxglove's overlay and scene types under either spelling
+/// (`foxglove_msgs/msg/ImageMarkerArray`, `foxglove.ImageAnnotations`).
+fn is_visualization_schema(schema_name: &str) -> bool {
+    let package = schema_name.split(['/', '.']).next().unwrap_or("");
+    package == "visualization_msgs"
+        || (matches!(package, "foxglove_msgs" | "foxglove")
+            && [
+                "ImageMarkerArray",
+                "ImageAnnotations",
+                "SceneUpdate",
+                "SceneEntity",
+            ]
+            .iter()
+            .any(|ty| schema_name.rsplit(['/', '.']).next() == Some(ty)))
 }
 
 /// A stream being accumulated during ingestion.
@@ -163,6 +185,9 @@ pub(crate) struct SequenceAccum {
     non_increasing: u64,
     advanced: bool,
     last: Option<u32>,
+    /// The smallest and largest number seen, for [`SharedCounterProbe`] to ask whether two
+    /// channels' numbers interleave.
+    range: Option<(u32, u32)>,
 }
 
 impl SequenceAccum {
@@ -180,6 +205,9 @@ impl SequenceAccum {
             }
         }
         self.last = Some(sequence);
+        self.range = Some(self.range.map_or((sequence, sequence), |(lo, hi)| {
+            (lo.min(sequence), hi.max(sequence))
+        }));
     }
 
     /// The summary, or `None` when the channel's numbers never advanced — a publisher that leaves
@@ -190,6 +218,82 @@ impl SequenceAccum {
             missing: self.missing,
             non_increasing: self.non_increasing,
         })
+    }
+}
+
+/// Tells a writer that numbers every message in the file with **one** counter from publishers that
+/// number their own channel's messages.
+///
+/// The MCAP `sequence` field is the publisher's, and [`SequenceAccum`] reads a hole in it as a
+/// message that was sent and never recorded. That reading needs a counter per channel. A converter
+/// or recorder that stamps one file-wide count instead — the nuScenes-to-MCAP converter numbers its
+/// 30,900 messages 0 to 30,899 across 40 channels — leaves every channel's numbers full of holes
+/// that are the *other* channels' messages, and grading them per channel reported 37 sensors as
+/// having lost 99% of what they sent, in a file that lost nothing.
+///
+/// The two are told apart by collision: independent per-channel counters reuse the same numbers
+/// (each starts near zero), while a shared counter never gives two messages the same number. So
+/// the probe remembers which numbers it has seen, in a fixed 2 MiB bitmap indexed by the number's
+/// low 24 bits, and the counter is shared when no number was seen twice **and** two channels'
+/// ranges interleave — two disjoint per-channel ranges collide with nothing, and are not evidence of
+/// sharing. A count spanning more than 2^24 aliases in the bitmap, which can only manufacture a
+/// collision, so it errs toward the per-channel reading this probe would otherwise replace.
+///
+/// Zero is ignored: it is what a publisher that does not use the field writes on every message.
+#[derive(Debug, Default)]
+pub(crate) struct SharedCounterProbe {
+    seen: Vec<u64>,
+    collided: bool,
+}
+
+impl SharedCounterProbe {
+    const BITS: u32 = 24;
+
+    /// Fold in one message's number, from any channel.
+    pub(crate) fn observe(&mut self, sequence: u32) {
+        if sequence == 0 || self.collided {
+            return;
+        }
+        if self.seen.is_empty() {
+            self.seen = vec![0; (1usize << Self::BITS) / 64];
+        }
+        let i = (sequence & ((1 << Self::BITS) - 1)) as usize;
+        let (word, bit) = (i / 64, 1u64 << (i % 64));
+        if self.seen[word] & bit != 0 {
+            self.collided = true;
+            self.seen = Vec::new();
+        } else {
+            self.seen[word] |= bit;
+        }
+    }
+
+    /// Whether the channels summarized by `accums` share one counter.
+    pub(crate) fn is_shared<'a>(
+        &self,
+        accums: impl IntoIterator<Item = &'a SequenceAccum>,
+    ) -> bool {
+        if self.collided {
+            return false;
+        }
+        let mut ranges: Vec<(u32, u32)> = accums
+            .into_iter()
+            .filter(|a| a.advanced)
+            .filter_map(|a| a.range)
+            .collect();
+        ranges.sort_unstable();
+        ranges.windows(2).any(|w| w[1].0 <= w[0].1)
+    }
+
+    /// The disclosure a shared counter earns: the field was read, and it does not mean per channel
+    /// what the CDM's per-stream summary would claim.
+    pub(crate) fn note() -> UnmappedField {
+        UnmappedField {
+            source_path: "message.sequence".into(),
+            note: "this file numbers every message with one counter shared by all channels, so a \
+                   hole in one channel's numbers is another channel's message rather than a loss; \
+                   per-sensor completeness is estimated from timing instead"
+                .into(),
+        }
     }
 }
 
@@ -551,6 +655,8 @@ impl Adapter for McapAdapter {
 
         // Accumulate streams by topic (BTreeMap keeps a deterministic order before canonicalization).
         let mut streams: BTreeMap<String, StreamBuilder> = BTreeMap::new();
+        // Whether the file's `sequence` is one counter across every channel, not one per publisher.
+        let mut shared_sequence = SharedCounterProbe::default();
         // Whether this recording carries a ROS clock channel — see `declares_simulated_time`.
         let mut simulated_time = false;
         let mut min_ts: Option<i64> = None;
@@ -687,6 +793,7 @@ impl Adapter for McapAdapter {
             // The publisher's own count of what it sent. A hole in it is the one direct evidence of
             // a dropped message a recording can hold: everything else in this file is what arrived.
             builder.sequence.observe(message.sequence);
+            shared_sequence.observe(message.sequence);
 
             // Decode the AV message header (never the bulk payload) to populate the autonomy CDM,
             // through the one dispatch every ROS-carrying reader shares. `None` is for a schema
@@ -720,6 +827,7 @@ impl Adapter for McapAdapter {
         // Topics whose values this read declined to summarize, disclosed below rather than reported
         // as topics that had nothing to say. See `StreamValues::refusal`.
         let mut refused_values: Vec<UnmappedField> = Vec::new();
+        let sequence_shared = shared_sequence.is_shared(streams.values().map(|b| &b.sequence));
         let cdm_streams: Vec<Stream> = streams
             .into_iter()
             .map(|(name, b)| {
@@ -763,7 +871,8 @@ impl Adapter for McapAdapter {
                     observed_body_decodes: b.body_decodes.finish(),
                     // What the messages said about their own sampling time, against the recorder's.
                     observed_header_stamps: b.header_stamps.finish(),
-                    observed_sequence: b.sequence.finish(),
+                    // A file-wide counter says nothing about one channel's losses.
+                    observed_sequence: (!sequence_shared).then(|| b.sequence.finish()).flatten(),
                     observed_fix_availability: b.fix_availability.finish(),
                     observed_gnss_travel: b.gnss_travel.finish(),
                     observed_imu_rotation: b.imu_rotation.finish(),
@@ -966,6 +1075,8 @@ impl Adapter for McapAdapter {
         // A file with no summary section is not a fault — a streaming writer legitimately omits one
         // — so it disables the reconciliation rather than failing the read, and says so.
         let mut unread_sources = refused_values;
+        let localization =
+            moved_frames.take_localization(dataset.episodes.iter().any(|e| e.ego_poses.is_some()));
         if !moved_frames.is_empty() {
             unread_sources.push(UnmappedField {
                 source_path: "tf".into(),
@@ -1081,6 +1192,10 @@ impl Adapter for McapAdapter {
                     note: "the CDM frame carries a single timestamp (log_time)".into(),
                 }];
                 u.extend(count_note);
+                if sequence_shared {
+                    u.push(SharedCounterProbe::note());
+                }
+                u.extend(localization);
                 u
             },
             omitted_fields: vec![

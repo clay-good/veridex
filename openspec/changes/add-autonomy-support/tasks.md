@@ -263,9 +263,9 @@ No code until this change is approved; this is the build plan.
       measures wherever there are frames.
 
 ## A5 — Proof
-- [ ] End-to-end on a real multi-sensor rig log (MF4 and/or ROS bag): LiDAR + multi-camera + CAN +
-      GNSS/IMU. Still open, and it needs a real log — no synthetic fixture can stand in for the last
-      of it. The **multi-camera** half is now exercised synthetically: `make_demo_mcap -- <out>
+- [x] End-to-end on a real multi-sensor rig log (MF4 and/or ROS bag): LiDAR + multi-camera + CAN +
+      GNSS/IMU. **Closed 2026-12-15** by the second real log below, which carries the whole mix in
+      one file. The **multi-camera** half is now exercised synthetically: `make_demo_mcap -- <out>
       av-split-rig` writes the five-sensor rig with a second camera on a rear pod whose extrinsics
       to the body were never recorded, and it found a real gap rather than confirming one. Every
       per-sensor frame rule asked whether a sensor reaches *a* camera, which a rig split cleanly in
@@ -285,7 +285,24 @@ No code until this change is approved; this is the build plan.
       finding stays an error (part of the recording is missing a sensor, and readiness judges sync
       on this check), but on a shared clock it now names the late start and the early stop by size
       and says to trim, instead of claiming a clock drifted; across clocks it still reports drift.
-      Also open: peak memory is ~1.17 GB on the 1.1 GB file. Cameras still need a log that has them.
+      Peak memory on that file is now 74 MB, since MCAP is streamed.
+      **Second real log run, 2026-12-15:** nuScenes v1.0-mini scene-0061 as ROS 2 MCAP (451 MB,
+      SHA-256 `93ccec9f…3213fb4`, from Foxglove's public benchmark assets; the data is CC BY-NC-SA
+      and stays in scratch, never committed). It holds 40 channels: a top LiDAR, six cameras with
+      `CameraInfo`, five radars, GNSS, IMU, odometry, `/tf`, and the vehicle's CAN bus decoded into
+      `DiagnosticArray` (`Zoe Sensors`, `Zoe Vehicle Info`, `Steering Angle`, `Vehicle Monitor`).
+      `inspect` → `check` → `certify --profile world-model-ready` → `verify` all ran, in 3.2 s at
+      67 MB peak. The first `check` returned 73 findings, 50 of them false, in five classes:
+      a file-wide `sequence` counter read as 37 sensors losing 99% each; batched log times read as
+      2,081 capture-clock regressions; the same batches doubling the odometry's turn into an
+      IMU/odometry disagreement; twelve image-overlay topics typed as cameras; and the vehicle's
+      `map -> base_link` localization disclosed as unread rig geometry. All five are fixed, each
+      with a test proven red without its fix. The 23 findings left are true: every camera's
+      intrinsics are all zero (the six `CALIBRATION_IMPLAUSIBLE` errors), one radar drops ~5% of
+      frames, the batched log times are non-monotonic (`TEMPORAL.NON_MONOTONIC`), and the IMU
+      comparison abstains because the batches never recorded the order of the turning. The certificate
+      verifies offline and says NOT READY for those reasons. Raw `can_msgs/msg/Frame` decoding is
+      exercised on the first log, not this one.
 - [x] Reproduce detection of an injected single-sensor sync drift and a LiDAR-camera miscalibration.
       The sync-drift half is reproduced end-to-end on a synthetic rig: `make_demo_mcap -- <out> av`
       writes a five-sensor MCAP rig (camera/LiDAR/IMU/GNSS/odometry) with the IMU span cut ~0.30 s,

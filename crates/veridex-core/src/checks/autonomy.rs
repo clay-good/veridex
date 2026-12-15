@@ -754,6 +754,10 @@ impl ImuOdometryAgreement {
     const MIN_DISAGREE_RAD: f64 = 0.3;
     /// …and below this share of the larger rotation is inside ordinary heading drift.
     const MIN_DISAGREE_FRACTION: f64 = 0.25;
+    /// Two poses logged at one instant whose orientations differ by more than this are two
+    /// different headings the recorder put in no order. Far below any turn the check could report,
+    /// and above the rounding of a pose written twice.
+    const TIE_RAD: f64 = 1e-6;
 }
 
 /// The ego trajectory's orientations as finite unit quaternions with their timestamps, in time order.
@@ -808,22 +812,25 @@ impl Check for ImuOdometryAgreement {
         let mut findings = Vec::new();
         for ep in &dataset.episodes {
             let track = ego_orientations(ep.ego_poses.as_deref().unwrap_or_default());
-            let mut uncompared: Vec<(&str, &str)> = Vec::new();
+            let mut uncompared: Vec<(&str, String)> = Vec::new();
             for stream in &ep.streams {
                 let Some(windows) = stream.observed_imu_rotation.as_deref() else {
                     if stream.modality == Modality::Imu {
                         uncompared.push((
                             stream.name.as_str(),
-                            "no angular velocity was decoded from it",
+                            "no angular velocity was decoded from it".into(),
                         ));
                     }
                     continue;
                 };
                 if track.len() < 2 {
-                    uncompared.push((stream.name.as_str(), "the episode has no ego trajectory"));
+                    uncompared.push((
+                        stream.name.as_str(),
+                        "the episode has no ego trajectory".into(),
+                    ));
                     continue;
                 }
-                let (mut compared, mut long_enough) = (0usize, 0usize);
+                let (mut compared, mut long_enough, mut unordered) = (0usize, 0usize, 0usize);
                 // (window, imu radians, odometry radians scaled to the window)
                 let mut disagree: Vec<(&crate::cdm::RotationWindow, f64, f64)> = Vec::new();
                 for w in windows {
@@ -842,6 +849,17 @@ impl Check for ImuOdometryAgreement {
                     if (covered as f64) < Self::MIN_COVERAGE * span as f64 {
                         continue;
                     }
+                    // The turn is summed pose to pose, so it needs the poses in the order the
+                    // vehicle took them. Two different headings logged at one instant have no
+                    // order the recording vouches for, and summing them in file order walks the
+                    // heading back and forth: a converter that logs each half-second of odometry
+                    // at one keyframe time read a 48° turn as 90°.
+                    if inside.windows(2).any(|p| {
+                        p[0].0 == p[1].0 && rotation_between(&p[0].1, &p[1].1) > Self::TIE_RAD
+                    }) {
+                        unordered += 1;
+                        continue;
+                    }
                     compared += 1;
                     let turned: f64 = inside
                         .windows(2)
@@ -855,15 +873,26 @@ impl Check for ImuOdometryAgreement {
                         disagree.push((w, imu, odom));
                     }
                 }
-                if compared == 0 {
+                if unordered > 0 {
                     uncompared.push((
                         stream.name.as_str(),
-                        if long_enough == 0 {
-                            "no stretch of samples spans half a second"
-                        } else {
-                            "the ego trajectory does not cover any window"
-                        },
+                        format!(
+                            "in {unordered} window(s) the ego trajectory logs different poses at \
+                             the same instant, so the order the vehicle turned in is not recorded"
+                        ),
                     ));
+                }
+                if compared == 0 {
+                    if unordered == 0 {
+                        uncompared.push((
+                            stream.name.as_str(),
+                            if long_enough == 0 {
+                                "no stretch of samples spans half a second".into()
+                            } else {
+                                "the ego trajectory does not cover any window".into()
+                            },
+                        ));
+                    }
                     continue;
                 }
                 let Some(&(worst, imu, odom)) = disagree

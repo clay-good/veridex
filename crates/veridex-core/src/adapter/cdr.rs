@@ -232,7 +232,12 @@ pub struct HeaderStampAccum {
     min_offset: i64,
     max_offset: i64,
     regressions: u64,
-    last: Option<i64>,
+    /// The log time of the group of messages being read, and the latest stamp among them. Messages
+    /// the recorder logged at the same instant arrive in no order it vouches for, so a stamp is only
+    /// compared against the group logged *before* its own — see `observe`.
+    group: Option<(i64, i64)>,
+    /// The latest stamp of the previous log-time group.
+    before: Option<i64>,
 }
 
 impl HeaderStampAccum {
@@ -253,10 +258,26 @@ impl HeaderStampAccum {
             self.min_offset = self.min_offset.min(offset);
             self.max_offset = self.max_offset.max(offset);
         }
-        if self.last.is_some_and(|prev| stamp_ns < prev) {
+        // A regression is the sensor's clock stepping back while the recorder's stepped forward, so
+        // it is judged between log times, not within one. A converter that writes a batch of
+        // messages at a single log time — nuScenes-to-MCAP logs each half-second of IMU, odometry
+        // and CAN readings at the keyframe that follows it — puts them in an order the recorder
+        // never chose, and comparing neighbours inside the batch reported 1,408 of 1,898 IMU
+        // messages as a clock stepping backwards on a sensor whose stamps never did. Against the
+        // latest stamp of the batch before, a real step back is still caught; for a stream with one
+        // message per log time, which is every live recording, the two rules are the same.
+        match self.group {
+            Some((log, latest)) if log == log_ts => {
+                self.group = Some((log, latest.max(stamp_ns)));
+            }
+            previous => {
+                self.before = previous.map(|(_, latest)| latest);
+                self.group = Some((log_ts, stamp_ns));
+            }
+        }
+        if self.before.is_some_and(|prev| stamp_ns < prev) {
             self.regressions += 1;
         }
-        self.last = Some(stamp_ns);
         self.stamped += 1;
     }
 
@@ -1274,6 +1295,49 @@ impl MovingFrames {
     /// Whether any edge was republished with a different pose.
     pub fn is_empty(&self) -> bool {
         self.edges.is_empty()
+    }
+
+    /// The fixed world frames of REP 105. An edge hanging from one of them is the vehicle being
+    /// localized — `map -> base_link`, `odom -> base_footprint`, `map -> odom` — and it moves because
+    /// the vehicle does.
+    const WORLD_FRAMES: [&'static str; 4] = ["map", "odom", "world", "earth"];
+
+    /// Remove the edges that carry the vehicle's motion through a world frame, when the recording's
+    /// motion is already read as an ego trajectory, and return their disclosure.
+    ///
+    /// A moving edge is disclosed as unread rig geometry because a sensor placed by its first pose
+    /// is misplaced for the rest of the log. A world edge places no sensor relative to another: it
+    /// is the localization, and it moving is the vehicle driving. The nuScenes-to-MCAP converter
+    /// republishes `map -> base_link` every keyframe, and the note it earned told the reader that
+    /// every sensor placement was judged at the start of the log, on a rig whose sensors never
+    /// moved. With a trajectory read from odometry, this is a second account of motion the CDM
+    /// already holds once, which is an unmapped field; with none, it stays an unread source.
+    pub fn take_localization(
+        &mut self,
+        has_trajectory: bool,
+    ) -> Option<crate::adapter::UnmappedField> {
+        if !has_trajectory {
+            return None;
+        }
+        let (world, rig): (std::collections::BTreeSet<String>, _) = std::mem::take(&mut self.edges)
+            .into_iter()
+            .partition(|edge| {
+                edge.split(" -> ")
+                    .next()
+                    .is_some_and(|parent| Self::WORLD_FRAMES.contains(&parent))
+            });
+        self.edges = rig;
+        (!world.is_empty()).then(|| crate::adapter::UnmappedField {
+            source_path: "tf".into(),
+            note: format!(
+                "{} transform edge(s) from a world frame moved during the recording ({}): the \
+                 vehicle's localization, republished as it drove. The CDM holds one ego trajectory, \
+                 read from the odometry, so this second account of the motion has no shape in it; \
+                 no sensor is placed by these edges",
+                world.len(),
+                world.into_iter().collect::<Vec<_>>().join(", ")
+            ),
+        })
     }
 
     /// The disclosure, naming the first few edges that moved.

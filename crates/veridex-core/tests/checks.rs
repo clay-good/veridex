@@ -9587,3 +9587,39 @@ fn an_imu_with_nothing_to_compare_against_is_an_abstention_not_agreement() {
         "{f:#?}"
     );
 }
+
+#[test]
+fn poses_logged_at_one_instant_are_not_summed_as_a_turn_the_recorder_never_ordered() {
+    // The trajectory turns 1.98 rad per window, as the IMU says — but logged as a converter writes
+    // a batch: every five poses share the log time of the last, and inside a batch they sit in an
+    // order the recorder never chose (here, reversed). Summed pose to pose in that order the
+    // heading walks back and forth, which nearly tripled the turn and reported two sources that
+    // agree as disagreeing. Their order is not recorded, so the window is not comparable.
+    let mut d = imu_beside_odometry(&[1.98, 1.98], Some(0.2));
+    let poses = d.episodes[0].ego_poses.as_mut().unwrap();
+    for batch in poses.chunks_mut(5) {
+        let logged = batch.last().unwrap().ts;
+        batch.reverse();
+        for p in batch.iter_mut() {
+            p.ts = logged;
+        }
+    }
+    let f = autonomy::ImuOdometryAgreement.run(&d);
+    assert_eq!(f.len(), 1, "{f:#?}");
+    assert_eq!(f[0].code, "AUTONOMY.IMU_ODOMETRY_UNCOMPARED");
+    assert!(
+        f[0].message
+            .contains("in 2 window(s) the ego trajectory logs different poses at the same instant"),
+        "{}",
+        f[0].message
+    );
+
+    // A pose written twice at one instant is the same heading, not two in an unknown order: the
+    // comparison still runs, and still agrees.
+    let mut d = imu_beside_odometry(&[1.98, 1.98], Some(0.2));
+    let poses = d.episodes[0].ego_poses.as_mut().unwrap();
+    let again = poses[10];
+    poses.insert(10, again);
+    let f = autonomy::ImuOdometryAgreement.run(&d);
+    assert!(f.is_empty(), "{f:#?}");
+}

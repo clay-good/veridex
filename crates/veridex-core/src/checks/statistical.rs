@@ -1169,7 +1169,10 @@ impl Check for ValueMeasurability {
                 // `Dataset::calibration`, and the `autonomy.calibration-*` rules grade it there,
                 // including the case (an all-zero `CameraInfo`) that a value summary would be the
                 // wrong tool for anyway.
-                if matches!(s.modality, Modality::Calibration | Modality::Diagnostics) {
+                if matches!(
+                    s.modality,
+                    Modality::Calibration | Modality::Diagnostics | Modality::Visualization
+                ) {
                     continue;
                 }
                 let recomputed = s.observed_stats.is_some()

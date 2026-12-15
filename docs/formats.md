@@ -284,6 +284,17 @@ Veridex summarizes those statuses per component and `autonomy.reported-health` g
 sensor kept publishing, so every other check passes on frames its own driver had given up on. The
 topic is typed `diagnostics` rather than as a sensor, so it is never compared against one: a health
 channel observes the rig, and a rig-sync result over it would report a synchronized rig as drifting.
+A channel drawn for a viewer is typed by schema as `visualization`, which is not a sensor either.
+That covers anything in `visualization_msgs`, and Foxglove's `ImageMarkerArray`,
+`ImageAnnotations` and scene types. Converters file a camera's overlays under the camera's own topic
+(`/CAM_FRONT/image_markers_lidar`), and typing them by the word "image" made them cameras.
+
+Two things a converted recording does differently are read for what they are. If **one counter
+numbers every message in the file**, no number repeats across channels. Each channel's gaps then
+belong to the other channels, so the counter is disclosed (as an unmapped `message.sequence`)
+rather than graded per sensor. A `/tf` edge from a world frame (`map`, `odom`, `world`, `earth`)
+that moves is the vehicle being localized. When odometry already supplies the ego trajectory, that
+edge is disclosed as a second account of the drive, not as rig geometry left unread.
 
 Every header-first message also supplies its `header.stamp` — the time the **sensor** says it
 sampled, as distinct from the log time the **recorder** wrote it at, which is the only clock a bag's

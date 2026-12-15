@@ -458,6 +458,9 @@ struct BagContents {
     /// Topic ids referenced by a message row that the `topics` table never declared, with how many
     /// messages each accounts for.
     orphan_topics: BTreeMap<i64, u64>,
+    /// Whether the MCAP shards number their messages with one counter for every channel. See
+    /// [`super::mcap::SharedCounterProbe`].
+    shared_sequence: super::mcap::SharedCounterProbe,
 }
 
 fn parse_error(message: impl Into<String>) -> IngestError {
@@ -963,6 +966,7 @@ fn read_mcap_shard(
         // The publisher's own count of what it sent — carried by the MCAP storage plugin only. A
         // `.db3` shard has no such column, so the same bag recorded the other way leaves it empty.
         builder.sequence.observe(message.sequence);
+        contents.shared_sequence.observe(message.sequence);
         let decoded = super::rosmsg::decode_body(
             &mut super::rosmsg::BodyTargets {
                 point_fields: &mut builder.point_fields,
@@ -1423,6 +1427,9 @@ impl Adapter for Rosbag2Adapter {
         // both travel into the verdict as `COVERAGE.SOURCE_UNREAD` rather than staying in a note
         // only `inspect` would print.
         let mut unread_sources = Vec::new();
+        let localization = contents
+            .moved_frames
+            .take_localization(!contents.ego_poses.is_empty());
         if !contents.moved_frames.is_empty() {
             unread_sources.push(UnmappedField {
                 source_path: "tf".into(),
@@ -1492,6 +1499,9 @@ impl Adapter for Rosbag2Adapter {
             .values()
             .map(|s| s.ros_type.clone())
             .collect();
+        let sequence_shared = contents
+            .shared_sequence
+            .is_shared(contents.streams.values().map(|b| &b.sequence));
         let cdm_streams: Vec<Stream> = contents
             .streams
             .into_iter()
@@ -1535,7 +1545,7 @@ impl Adapter for Rosbag2Adapter {
                     observed_byte_order: b.byte_order.finish(),
                     observed_body_decodes: b.body_decodes.finish(),
                     observed_header_stamps: b.header_stamps.finish(),
-                    observed_sequence: b.sequence.finish(),
+                    observed_sequence: (!sequence_shared).then(|| b.sequence.finish()).flatten(),
                     observed_fix_availability: b.fix_availability.finish(),
                     observed_gnss_travel: b.gnss_travel.finish(),
                     observed_imu_rotation: b.imu_rotation.finish(),
@@ -1782,6 +1792,10 @@ impl Adapter for Rosbag2Adapter {
         if let Some(mismatch) = count_mismatch {
             unmapped_fields.push(mismatch);
         }
+        if sequence_shared {
+            unmapped_fields.push(super::mcap::SharedCounterProbe::note());
+        }
+        unmapped_fields.extend(localization);
         if !ros_types.is_empty() {
             unmapped_fields.push(UnmappedField {
                 source_path: "message payloads".into(),
