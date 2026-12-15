@@ -1744,6 +1744,80 @@ fn truncate_text(text: &str) -> String {
     text[..end].to_string()
 }
 
+/// The component a CAN topic's frames report as, in `autonomy.reported-health`.
+pub const CAN_BUS_COMPONENT: &str = "CAN bus";
+
+/// One `can_msgs/msg/Frame`, as far as this reader needs it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CanFrame {
+    /// The arbitration id — or, on an error frame, the SocketCAN error class bits.
+    pub id: u32,
+    /// The frame is the controller reporting a bus fault rather than traffic.
+    pub is_error: bool,
+}
+
+/// Whether a schema name is `can_msgs`' frame, in either ROS generation's spelling.
+///
+/// Matched on the package as well as the type, unlike the `sensor_msgs` decoders: `Frame` is too
+/// common a type name to claim on its own.
+pub fn is_can_frame_schema(schema_name: &str) -> bool {
+    matches!(schema_name, "can_msgs/msg/Frame" | "can_msgs/Frame")
+}
+
+/// Decode a `can_msgs/msg/Frame` body: `Header`, `uint32 id`, `bool is_rtr`, `bool is_extended`,
+/// `bool is_error`, `uint8 dlc`, `uint8[8] data`.
+///
+/// What a CAN topic in a bag carries is the raw bus, with no database to say what its bytes mean, so
+/// its payload stays a fingerprint here — the CAN+DBC adapter is where signals are decoded. What a
+/// frame does say without a database is whether it is traffic at all. A SocketCAN bridge publishes
+/// the controller's **error frames** on the same topic, flagged `is_error`, and a bus that is
+/// failing — a missing termination, a node that stopped acknowledging, a controller gone bus-off —
+/// shows up as nothing else: the topic keeps its rate, and every check that reads timestamps passes.
+///
+/// Strict, as every decoder here is: the three flags must each be `0` or `1`, the length code may not
+/// exceed the eight bytes the message holds, and the body must end where the eight data bytes do.
+/// Four bytes an arbitrary buffer almost never gets right, so a mislabelled or truncated body is
+/// declined rather than read as a bus report.
+pub fn decode_can_frame(data: &[u8], enc: Encoding) -> Option<CanFrame> {
+    let mut r = Reader::new(data, enc)?;
+    r.header()?;
+    let id = r.u32()?;
+    let flags = r.take(3)?;
+    let dlc = r.u8()?;
+    r.take(8)?; // data
+    if r.remaining() >= 4 || flags.iter().any(|&b| b > 1) || dlc > 8 {
+        return None;
+    }
+    Some(CanFrame {
+        id,
+        is_error: flags[2] == 1,
+    })
+}
+
+/// An error frame's class, in the words of `linux/can/error.h`, from the id bits SocketCAN sets.
+fn can_error_detail(id: u32) -> String {
+    const CLASSES: [(u32, &str); 9] = [
+        (0x001, "TX timeout"),
+        (0x002, "lost arbitration"),
+        (0x004, "controller problem"),
+        (0x008, "protocol violation"),
+        (0x010, "transceiver problem"),
+        (0x020, "no ACK on transmission"),
+        (0x040, "bus off"),
+        (0x080, "bus error"),
+        (0x100, "controller restarted"),
+    ];
+    let named: Vec<&str> = CLASSES
+        .iter()
+        .filter(|(bit, _)| id & bit != 0)
+        .map(|(_, name)| *name)
+        .collect();
+    match named.is_empty() {
+        true => "error frame".to_string(),
+        false => format!("error frame: {}", named.join(", ")),
+    }
+}
+
 /// Accumulates what each component said about itself over a stream, keyed by component name.
 ///
 /// Per component rather than per message, because the question is whether a *piece of hardware*
@@ -1757,40 +1831,61 @@ impl DiagnosticAccum {
     /// Fold in one decoded `DiagnosticArray`.
     pub fn observe(&mut self, statuses: &[DiagnosticStatus]) {
         for s in statuses {
-            let entry = self
-                .by_name
-                .entry(s.name.clone())
-                .or_insert_with(|| ComponentHealth {
-                    name: s.name.clone(),
+            self.record(&s.name, s.level, &s.message, s.hardware_id.as_deref());
+        }
+    }
+
+    /// Fold in one status by reference, so a source that reports a level on every message — a CAN
+    /// topic's frames — does not allocate a component name per message.
+    fn record(&mut self, name: &str, level: u8, message: &str, hardware_id: Option<&str>) {
+        if !self.by_name.contains_key(name) {
+            self.by_name.insert(
+                name.to_string(),
+                ComponentHealth {
+                    name: name.to_string(),
                     hardware_id: None,
                     messages: 0,
                     error: 0,
                     warn: 0,
                     stale: 0,
                     detail: None,
-                });
-            entry.messages += 1;
-            match s.level {
-                1 => entry.warn += 1,
-                2 => entry.error += 1,
-                3 => entry.stale += 1,
-                _ => {}
-            }
-            if entry.hardware_id.is_none() {
-                entry.hardware_id = s.hardware_id.clone();
-            }
-            // The text that goes with the worst level seen so far, and the first such message rather
-            // than the last: the first thing a driver said when it started failing is the one a
-            // reader needs, and holding only one keeps the summary bounded.
-            let worse = match s.level {
-                2 => entry.error == 1,
-                3 => entry.error == 0 && entry.stale == 1,
-                1 => entry.error == 0 && entry.stale == 0 && entry.warn == 1,
-                _ => false,
-            };
-            if worse && !s.message.trim().is_empty() {
-                entry.detail = Some(s.message.clone());
-            }
+                },
+            );
+        }
+        let Some(entry) = self.by_name.get_mut(name) else {
+            return;
+        };
+        entry.messages += 1;
+        match level {
+            1 => entry.warn += 1,
+            2 => entry.error += 1,
+            3 => entry.stale += 1,
+            _ => {}
+        }
+        if entry.hardware_id.is_none() {
+            entry.hardware_id = hardware_id.map(str::to_string);
+        }
+        // The text that goes with the worst level seen so far, and the first such message rather
+        // than the last: the first thing a driver said when it started failing is the one a
+        // reader needs, and holding only one keeps the summary bounded.
+        let worse = match level {
+            2 => entry.error == 1,
+            3 => entry.error == 0 && entry.stale == 1,
+            1 => entry.error == 0 && entry.stale == 0 && entry.warn == 1,
+            _ => false,
+        };
+        if worse && !message.trim().is_empty() {
+            entry.detail = Some(message.to_string());
+        }
+    }
+
+    /// Fold in one `can_msgs/msg/Frame`: an ordinary frame is the bus working (`OK`), an error frame
+    /// is the CAN controller reporting that it was not (`ERROR`), quoted by its error class.
+    pub fn observe_can_frame(&mut self, frame: &CanFrame) {
+        if frame.is_error {
+            self.record(CAN_BUS_COMPONENT, 2, &can_error_detail(frame.id), None);
+        } else {
+            self.record(CAN_BUS_COMPONENT, 0, "", None);
         }
     }
 
@@ -3461,5 +3556,94 @@ mod tests {
             Some("laser returns stopped"),
             "the first thing it said when it started failing, not the last"
         );
+    }
+
+    /// A `can_msgs/msg/Frame` CDR body.
+    fn can_frame_cdr(id: u32, flags: [u8; 3], dlc: u8) -> Vec<u8> {
+        let mut w = W::new();
+        w.header("can0");
+        w.u32(id);
+        for f in flags {
+            w.u8(f);
+        }
+        w.u8(dlc);
+        w.buf.extend_from_slice(&[0x11; 8]);
+        w.buf
+    }
+
+    #[test]
+    fn a_can_frame_decodes_in_both_encodings() {
+        let got = decode_can_frame(&can_frame_cdr(0x123, [0, 0, 0], 8), Encoding::Cdr);
+        assert_eq!(
+            got,
+            Some(CanFrame {
+                id: 0x123,
+                is_error: false
+            })
+        );
+        let mut r1 = R1 { buf: Vec::new() };
+        r1.header(7, 1_700_000_000_000_000_000, "can0");
+        r1.u32(0x60);
+        r1.buf.extend_from_slice(&[0, 1, 1, 8]); // rtr, extended, error, dlc
+        r1.buf.extend_from_slice(&[0; 8]);
+        assert_eq!(
+            decode_can_frame(&r1.buf, Encoding::Ros1),
+            Some(CanFrame {
+                id: 0x60,
+                is_error: true
+            })
+        );
+    }
+
+    #[test]
+    fn a_body_that_is_not_a_can_frame_is_declined_rather_than_read_as_a_bus_report() {
+        // A flag that is not a bool, a length code past the eight bytes the message holds, a body
+        // that runs on past the data, and one cut short inside it.
+        assert!(decode_can_frame(&can_frame_cdr(1, [0, 0, 2], 8), Encoding::Cdr).is_none());
+        assert!(decode_can_frame(&can_frame_cdr(1, [0, 0, 0], 9), Encoding::Cdr).is_none());
+        let mut long = can_frame_cdr(1, [0, 0, 0], 8);
+        long.extend_from_slice(&[0; 4]);
+        assert!(decode_can_frame(&long, Encoding::Cdr).is_none());
+        let full = can_frame_cdr(1, [0, 0, 0], 8);
+        assert!(decode_can_frame(&full[..full.len() - 1], Encoding::Cdr).is_none());
+        // The boundary of the length code: eight is a full classic frame.
+        assert!(decode_can_frame(&can_frame_cdr(1, [1, 1, 1], 8), Encoding::Cdr).is_some());
+    }
+
+    #[test]
+    fn can_error_frames_are_the_bus_reporting_itself_in_error() {
+        let mut acc = DiagnosticAccum::default();
+        for _ in 0..8 {
+            acc.observe_can_frame(&CanFrame {
+                id: 0x100,
+                is_error: false,
+            });
+        }
+        acc.observe_can_frame(&CanFrame {
+            id: 0x020 | 0x040,
+            is_error: true,
+        });
+        acc.observe_can_frame(&CanFrame {
+            id: 0,
+            is_error: true,
+        });
+        let bus = acc.finish().expect("a decoded bus is a report");
+        assert_eq!(bus.len(), 1);
+        assert_eq!(bus[0].name, CAN_BUS_COMPONENT);
+        assert_eq!((bus[0].messages, bus[0].error), (10, 2));
+        assert_eq!(
+            bus[0].detail.as_deref(),
+            Some("error frame: no ACK on transmission, bus off"),
+            "the first error frame, by its class"
+        );
+        assert_eq!(can_error_detail(0), "error frame");
+    }
+
+    #[test]
+    fn only_can_msgs_frame_is_claimed_as_a_can_frame() {
+        assert!(is_can_frame_schema("can_msgs/msg/Frame"));
+        assert!(is_can_frame_schema("can_msgs/Frame"));
+        assert!(!is_can_frame_schema("some_pkg/msg/Frame"));
+        assert!(!is_can_frame_schema("Frame"));
     }
 }

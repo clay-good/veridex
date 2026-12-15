@@ -3397,7 +3397,7 @@ impl Check for ReportedHealth {
                                 "AUTONOMY.HARDWARE_ERROR",
                                 format!(
                                     "episode {}: component {who} reported `ERROR` on {} of its {} \
-                                     diagnostic status(es){said}",
+                                     status(es){said}",
                                     ep.index, c.error, c.messages
                                 ),
                             )

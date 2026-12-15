@@ -75,6 +75,18 @@ pub(crate) fn decode_body(
             None => Some(false),
         };
     }
+    // The raw bus, carried as a topic. Its payload means nothing without a database, but its error
+    // frames are the controller reporting the bus failing, and they are graded where the rig's
+    // other reports about itself are.
+    if super::cdr::is_can_frame_schema(ros_type) {
+        return match super::cdr::decode_can_frame(data, enc) {
+            Some(frame) => {
+                t.diagnostics.observe_can_frame(&frame);
+                Some(true)
+            }
+            None => Some(false),
+        };
+    }
     if super::mcap::schema_is(ros_type, "PointCloud2") {
         if t.point_fields.is_none() {
             *t.point_fields = super::cdr::decode_point_cloud2_fields(data, enc);

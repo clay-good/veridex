@@ -4251,3 +4251,112 @@ fn a_chunk_that_unpacks_short_of_its_declared_size_is_refused_rather_than_hangin
         "refused by name, as unpacking short of its declaration: {err}"
     );
 }
+
+/// A real `can_msgs/msg/Frame` CDR body, as a SocketCAN bridge publishes it.
+fn can_frame_body(id: u32, is_error: bool) -> Vec<u8> {
+    let mut b = vec![0x00, 0x01, 0x00, 0x00]; // CDR_LE encapsulation
+    b.extend_from_slice(&1_700_000_000i32.to_le_bytes()); // stamp.sec
+    b.extend_from_slice(&0u32.to_le_bytes()); // stamp.nanosec
+    b.extend_from_slice(&5u32.to_le_bytes()); // frame_id length, NUL included
+    b.extend_from_slice(b"can0\0");
+    while (b.len() - 4) % 4 != 0 {
+        b.push(0);
+    }
+    b.extend_from_slice(&id.to_le_bytes());
+    b.extend_from_slice(&[0, 0, u8::from(is_error), 8]); // rtr, extended, error, dlc
+    b.extend_from_slice(&[0x5a; 8]);
+    b
+}
+
+/// An MCAP holding one CAN topic, whose frames at the given indices are error frames.
+fn can_topic_mcap(frames: usize, error_at: impl Fn(usize) -> bool) -> Vec<u8> {
+    let mut out = Vec::new();
+    {
+        let mut writer = mcap::Writer::new(Cursor::new(&mut out)).expect("writer");
+        let schema = writer
+            .add_schema("can_msgs/msg/Frame", "ros2msg", b"")
+            .expect("schema");
+        let channel = writer
+            .add_channel(schema, "/can/rx", "cdr", &BTreeMap::new())
+            .expect("channel");
+        for i in 0..frames {
+            let t = i as u64 * 1_000_000;
+            let body = match error_at(i) {
+                // No ACK, then bus-off: a node stopped acknowledging and the controller gave up.
+                true => can_frame_body(0x020 | 0x040, true),
+                false => can_frame_body(0x0c4, false),
+            };
+            writer
+                .write_to_known_channel(
+                    &mcap::records::MessageHeader {
+                        channel_id: channel,
+                        sequence: i as u32,
+                        log_time: t,
+                        publish_time: t,
+                    },
+                    &body,
+                )
+                .expect("message");
+        }
+        writer.finish().expect("finish");
+    }
+    out
+}
+
+#[test]
+fn a_can_bus_reporting_error_frames_is_a_hardware_error() {
+    // A CAN topic keeps its rate while the bus fails: the bridge publishes the controller's error
+    // frames on the same topic, so every timing check sees a healthy stream. One frame in four here
+    // is the controller reporting no ACK and bus-off.
+    let path = write_temp_mcap(&can_topic_mcap(400, |i| i % 4 == 0));
+    let ingested = McapAdapter
+        .ingest(
+            &Source::Local(path.to_path_buf()),
+            &IngestOptions::default(),
+        )
+        .expect("ingest");
+    let findings = veridex_core::checks::autonomy::ReportedHealth {
+        max_error_fraction: 0.1,
+    }
+    .run(&ingested.dataset);
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert_eq!(findings[0].code, "AUTONOMY.HARDWARE_ERROR");
+    assert!(
+        findings[0]
+            .message
+            .contains("`CAN bus` reported `ERROR` on 100 of its 400 status(es)"),
+        "{}",
+        findings[0].message
+    );
+    assert!(
+        findings[0]
+            .message
+            .contains("error frame: no ACK on transmission, bus off"),
+        "quotes the controller's own error class: {}",
+        findings[0].message
+    );
+}
+
+#[test]
+fn a_healthy_can_bus_is_read_and_reports_nothing() {
+    let path = write_temp_mcap(&can_topic_mcap(400, |_| false));
+    let ingested = McapAdapter
+        .ingest(
+            &Source::Local(path.to_path_buf()),
+            &IngestOptions::default(),
+        )
+        .expect("ingest");
+    let stream = &ingested.dataset.episodes[0].streams[0];
+    let bus = stream
+        .observed_diagnostics
+        .as_ref()
+        .expect("the frames were read, so the bus has a report");
+    assert_eq!((bus[0].messages, bus[0].error), (400, 0));
+    let decodes = stream.observed_body_decodes.expect("bodies were tried");
+    assert_eq!((decodes.attempted, decodes.failed), (400, 0));
+    assert!(veridex_core::checks::autonomy::ReportedHealth {
+        max_error_fraction: 0.1,
+    }
+    .run(&ingested.dataset)
+    .is_empty());
+}

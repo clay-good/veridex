@@ -10,6 +10,17 @@ change. Runs end-to-end: ingest → validate → score → report → sign.
 
 ### Added
 
+- **A CAN bus recorded as a ROS topic now reports its own failures.** A SocketCAN bridge
+  publishes the controller's error frames on the same `can_msgs/msg/Frame` topic as the traffic.
+  These bodies were fingerprinted and never read, so a bus that lost its termination or went
+  bus-off kept its rate and passed every check. The MCAP, rosbag2 and ROS 1 readers now decode the
+  frame strictly (each flag 0 or 1, at most 8 data bytes, the body ending there). Each frame counts
+  toward a `CAN bus` component in `autonomy.reported-health`, so more than 10% error frames is
+  `AUTONOMY.HARDWARE_ERROR`, quoting the error class ("error frame: no ACK on transmission, bus
+  off"). A corrupt frame body is `AUTONOMY.MESSAGE_BODY_UNDECODED`. The payload stays unread
+  without a database and is still disclosed as unmeasured. The HARDWARE_ERROR message now says
+  "status(es)" rather than "diagnostic status(es)", since a frame is not a diagnostic.
+
 - **`autonomy.imu-odometry-agreement`: the IMU and the ego odometry must agree on how far the vehicle
   turned.** The decoder summarizes each IMU into 10 s windows of rotation, its angular speed
   integrated over time (`Stream::observed_imu_rotation`). By magnitude, so how the IMU is mounted does

@@ -271,8 +271,9 @@ No code until this change is approved; this is the build plan.
       per-sensor frame rule asked whether a sensor reaches *a* camera, which a rig split cleanly in
       two satisfies for every sensor at once — so the whole catalog passed a rig with a camera
       nothing could be projected into. `AUTONOMY.CAMERA_FRAME_UNRELATED` now reports it. What
-      remains genuinely untried is CAN alongside the rest in one log (Veridex reads CAN through a
-      DBC beside a candump log, not as bag topics) and the whole mix on real hardware.
+      remains genuinely untried is CAN alongside the rest in one log (Veridex decodes CAN *signals*
+      through a DBC beside a candump log; a bag's `can_msgs/msg/Frame` topic is read for its error
+      frames since 2026-12-14, but not decoded into signals) and the whole mix on real hardware.
       **First real log run, 2026-12-13:** a public Tesla Model 3 ROS 2 recording (MCAP, 1.1 GB,
       MIT; LiDAR packets and points, IMU, magnetometer, GNSS and RTCM, CAN as a ROS topic, no
       cameras) — kept in scratch, never committed. It found three things. (1) `TEMPORAL.GAP` flooded
