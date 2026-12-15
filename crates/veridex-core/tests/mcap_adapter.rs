@@ -5056,3 +5056,68 @@ fn a_rig_with_several_odometry_topics_keeps_one_trajectory_rather_than_interleav
         "{n}"
     );
 }
+
+#[test]
+fn a_topics_namespace_names_its_device_not_its_data() {
+    // A shuttle bag's channels, as its drivers named them. A standard message type settles what a
+    // topic carries; otherwise the topic's last segment does, and its namespace never: it says which
+    // device, and a LiDAR driver's status messages are not point clouds.
+    let channels: &[(&str, &str, Modality)] = &[
+        (
+            "sensor_msgs/msg/NavSatFix",
+            "/imu/nav_sat_fix",
+            Modality::Gnss,
+        ),
+        (
+            "sensor_msgs/msg/Imu",
+            "/lidar_safety/sick_lms_1xx/imu",
+            Modality::Imu,
+        ),
+        ("nav_msgs/msg/Odometry", "/odometry/gps", Modality::EgoPose),
+        ("nav_msgs/msg/Odometry", "/imu/odometry", Modality::EgoPose),
+        ("can_msgs/msg/Frame", "/candata", Modality::CanSignal),
+        (
+            "sick_scan/msg/LFErecMsg",
+            "/lidar_safety/sick_lms_1xx/lferec",
+            Modality::ScalarState,
+        ),
+        (
+            "sick_scan/msg/Encoder",
+            "/lidar_safety/sick_lms_1xx/encoder",
+            Modality::ScalarState,
+        ),
+        (
+            "sensor_msgs/msg/Temperature",
+            "/imu/temp",
+            Modality::ScalarState,
+        ),
+        // Unknown types still typed by what their own name, or the topic's last segment, says.
+        ("sbg_driver/msg/SbgImuData", "/sbg/imu_data", Modality::Imu),
+        ("sbg_driver/msg/SbgGpsPos", "/sbg/gps_pos", Modality::Gnss),
+        (
+            "velodyne_msgs/msg/VelodyneScan",
+            "/lidar/velodyne/front/raw",
+            Modality::PointCloud,
+        ),
+        (
+            "livox_ros_driver2/msg/CustomMsg",
+            "/livox/lidar",
+            Modality::PointCloud,
+        ),
+        ("geometry_msgs/msg/Twist", "/joy/cmd_vel", Modality::Action),
+    ];
+    let msgs: Vec<(&str, &str, Vec<u8>)> = channels
+        .iter()
+        .map(|(schema, topic, _)| (*schema, *topic, b"p".to_vec()))
+        .collect();
+    let d = ingest_bytes(&build_mcap_one_shot(&msgs)).dataset;
+    for (_, topic, want) in channels {
+        let got = d.episodes[0]
+            .streams
+            .iter()
+            .find(|s| s.name == *topic)
+            .unwrap_or_else(|| panic!("{topic} is a stream"))
+            .modality;
+        assert_eq!(got, *want, "{topic}");
+    }
+}

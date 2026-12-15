@@ -266,6 +266,14 @@ change. Runs end-to-end: ingest → validate → score → report → sign.
   were none. No step is timed shorter than the trajectory's median interval now. A real jump at
   that cadence, or inside a burst, still fires.
 
+- **A topic's namespace no longer overrules its message type.** Modality was guessed from keywords
+  in the schema and the whole topic together, with the topic able to win. A `NavSatFix` on
+  `/imu/nav_sat_fix` was typed an IMU, a LiDAR's `Imu` on `/lidar_safety/sick_lms_1xx/imu` a LiDAR,
+  and a SICK driver's field-evaluation and output-state messages point clouds. Those status topics
+  then drove a false `RIG_SYNC` and a false clock regression. A standard ROS sensor type now decides
+  by itself. Any other type is read from its schema name and the topic's last segment. On the
+  shuttle bag that removes 8 false errors.
+
 - **Cameras the transform tree never mentions are no longer "disconnected from each other."** On a
   bag whose tree was only `map -> base_link`, `AUTONOMY.CAMERA_FRAME_UNRELATED` took a camera with no
   place in the tree as its anchor and then listed that same camera as one nothing joins it to:

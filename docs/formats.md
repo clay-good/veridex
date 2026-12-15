@@ -297,6 +297,13 @@ That covers anything in `visualization_msgs`, and Foxglove's `ImageMarkerArray`,
 `ImageAnnotations` and scene types. Converters file a camera's overlays under the camera's own topic
 (`/CAM_FRONT/image_markers_lidar`), and typing them by the word "image" made them cameras.
 
+A standard message type settles its own modality: `Image` and `CompressedImage` are cameras,
+`PointCloud2` and `LaserScan` point clouds, `Imu`, `NavSatFix` and `Odometry` what they say, and
+`can_msgs/Frame` the CAN bus, whatever namespace their topic sits under. Any other type is read from
+its schema name and the topic's **last** segment only. The namespace names the device, not the data:
+`/imu/nav_sat_fix` is a satellite fix, and a SICK driver's `/lidar_safety/sick_lms_1xx/lferec` is a
+status message, not a point cloud.
+
 Two things a converted recording does differently are read for what they are. If **one counter
 numbers every message in the file**, no number repeats across channels. Each channel's gaps then
 belong to the other channels, so the counter is disclosed (as an unmapped `message.sequence`)

@@ -56,11 +56,28 @@ impl McapAdapter {
 /// autonomy checks expect, falling back to the manipulation modalities and finally `ScalarState`.
 /// The order matters: more specific message types are tested first.
 pub(crate) fn infer_modality(schema_name: &str, topic: &str) -> Modality {
-    let hay = format!(
-        "{} {}",
-        schema_name.to_ascii_lowercase(),
-        topic.to_ascii_lowercase()
-    );
+    // A message type that names its measurement settles the question, whatever namespace its topic
+    // sits under. A shuttle bag's `NavSatFix` on `/imu/nav_sat_fix` was typed an IMU, its LiDAR's
+    // `Imu` on `/lidar_safety/sick_lms_1xx/imu` a LiDAR, and an `Odometry` on `/odometry/gps` a
+    // satellite receiver: the topic's namespace names the device, not the data.
+    if let Some(modality) = known_sensor_schema(schema_name) {
+        return modality;
+    }
+    // Otherwise the schema and the topic's last segment, which names what the topic carries. Its
+    // namespace only says which device: a LiDAR driver's field-evaluation and output-state messages
+    // under `/lidar_safety/sick_lms_1xx/` were typed as point clouds. A channel with no schema has
+    // only its topic to go on, so it is read whole.
+    let topic_lc = topic.to_ascii_lowercase();
+    let topic_part = if schema_name.is_empty() {
+        topic_lc.as_str()
+    } else {
+        // Keeps its leading `/`, so the `/cmd` and `/fix` patterns below still anchor on it.
+        topic_lc
+            .trim_end_matches('/')
+            .rfind('/')
+            .map_or(topic_lc.as_str(), |i| &topic_lc[i..])
+    };
+    let hay = format!("{} {}", schema_name.to_ascii_lowercase(), topic_part);
     let has = |kw: &str| hay.contains(kw);
 
     // A `CameraInfo` channel carries a camera's calibration, not its imagery — and a `TFMessage`
@@ -115,6 +132,26 @@ pub(crate) fn infer_modality(schema_name: &str, topic: &str) -> Modality {
         // joint states, generic telemetry
         Modality::ScalarState
     }
+}
+
+/// The modality a standard ROS sensor message is, by its type alone.
+fn known_sensor_schema(schema_name: &str) -> Option<Modality> {
+    let is = |ty| schema_is(schema_name, ty);
+    Some(if is("Image") || is("CompressedImage") {
+        Modality::Video
+    } else if is("PointCloud2") || is("PointCloud") || is("LaserScan") {
+        Modality::PointCloud
+    } else if is("Imu") {
+        Modality::Imu
+    } else if is("NavSatFix") {
+        Modality::Gnss
+    } else if is("Odometry") {
+        Modality::EgoPose
+    } else if schema_name.starts_with("can_msgs/") && is("Frame") {
+        Modality::CanSignal
+    } else {
+        return None;
+    })
 }
 
 /// Whether a schema is a channel drawn for a viewer rather than measured: anything in
