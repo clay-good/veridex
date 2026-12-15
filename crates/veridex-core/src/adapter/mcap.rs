@@ -272,7 +272,8 @@ impl SharedCounterProbe {
         &self,
         accums: impl IntoIterator<Item = &'a SequenceAccum>,
     ) -> bool {
-        if self.collided {
+        // A probe that saw no number cannot vouch that none repeated.
+        if self.collided || self.seen.is_empty() {
             return false;
         }
         let mut ranges: Vec<(u32, u32)> = accums

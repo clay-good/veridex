@@ -2049,3 +2049,66 @@ fn a_manifest_without_its_shards_is_refused_by_naming_what_is_missing() {
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn a_bag_numbered_by_one_counter_across_its_channels_is_not_graded_per_channel() {
+    // The same parity the MCAP reader keeps: a shard whose messages share one file-wide counter,
+    // interleaved across channels, says nothing about any one channel's losses.
+    let dir = tempfile::tempdir().unwrap();
+    let channels = rig_channels(1_000_000_000, 5);
+    write_mcap_bag(dir.path(), &[("rec_0.mcap", channels.clone())], "mcap", 15);
+    // Rewrite the shard with one counter, numbered in time order across every channel.
+    let mut out = Vec::new();
+    {
+        let mut w = mcap::Writer::new(Cursor::new(&mut out)).expect("an mcap writer");
+        let ids: Vec<u16> = channels
+            .iter()
+            .map(|(schema, topic, _)| {
+                let sid = w.add_schema(schema, "ros2msg", b"").unwrap();
+                w.add_channel(sid, topic, "cdr", &BTreeMap::new()).unwrap()
+            })
+            .collect();
+        let mut sequence = 1u32;
+        for i in 0..5 {
+            for (c, (schema, _, times)) in channels.iter().enumerate() {
+                let t = times[i];
+                w.write_to_known_channel(
+                    &mcap::records::MessageHeader {
+                        channel_id: ids[c],
+                        sequence,
+                        log_time: t,
+                        publish_time: t,
+                    },
+                    &cdr_body(schema, i as u32, t),
+                )
+                .unwrap();
+                sequence += 1;
+            }
+        }
+        w.finish().unwrap();
+    }
+    std::fs::write(dir.path().join("rec_0.mcap"), &out).unwrap();
+
+    let ingested = default_registry()
+        .ingest(
+            &Source::Local(dir.path().to_path_buf()),
+            &IngestOptions::default(),
+        )
+        .expect("the bag ingests");
+    for s in &ingested.dataset.episodes[0].streams {
+        assert!(
+            s.observed_sequence.is_none(),
+            "`{}` graded per channel",
+            s.name
+        );
+    }
+    assert!(
+        ingested
+            .report
+            .unmapped_fields
+            .iter()
+            .any(|u| u.source_path == "message.sequence"),
+        "{:#?}",
+        ingested.report.unmapped_fields
+    );
+}
