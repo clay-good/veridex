@@ -280,7 +280,10 @@ No code until this change is approved; this is the build plan.
       fixed, now one `TEMPORAL.UNMEASURED_CADENCE`. (2) A forced `--format rosbag2` on a
       manifest-only directory blamed a "bare .db3": fixed. (3) `AUTONOMY.RIG_SYNC` errors with
       "2955 ms drift" because CAN records from t=0 and drivers start 2.2–2.9 s later, all ending
-      together on one recorder clock: a startup stagger, not drift — open as a design question.
+      together on one recorder clock: a startup stagger, not drift. **Decided 2026-12-14:** the
+      finding stays an error (part of the recording is missing a sensor, and readiness judges sync
+      on this check), but on a shared clock it now names the late start and the early stop by size
+      and says to trim, instead of claiming a clock drifted; across clocks it still reports drift.
       Also open: peak memory is ~1.17 GB on the 1.1 GB file. Cameras still need a log that has them.
 - [x] Reproduce detection of an injected single-sensor sync drift and a LiDAR-camera miscalibration.
       The sync-drift half is reproduced end-to-end on a synthetic rig: `make_demo_mcap -- <out> av`

@@ -214,6 +214,16 @@ change. Runs end-to-end: ingest → validate → score → report → sign.
 
 ### Fixed
 
+- **`AUTONOMY.RIG_SYNC` called a late start "drift."** On the first real rig log, CAN recorded
+  from t=0 and the drivers came up 2–3 s later, all ending together on one recorder clock. The
+  finding read "a 2955 ms drift", but no clock ran fast. On one clock a span difference is only how
+  much later a sensor started plus how much earlier it stopped. A capture clock running fast cannot
+  be seen there; `autonomy.sensor-clock` reports that from `header.stamp`. When the two sensors
+  share a clock, the message now names each edge by size ("`lidar` starts 2900.0 ms after `imu`")
+  and the remedy says to trim to the window every sensor covers. Across clocks only durations
+  compare, and it still reports drift. The finding, its error severity and the readiness criterion
+  are unchanged.
+
 - **A corrupted MCAP chunk could hang `veridex check` forever.** If a chunk's header declared more
   uncompressed bytes than its zstd stream holds, the `mcap` crate's reader waited for the missing
   output and spun at full CPU indefinitely, with no finding and no exit. One flipped bit did it, on a

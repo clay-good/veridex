@@ -3131,6 +3131,77 @@ fn a_rig_with_a_drifting_sensor_is_flagged_once() {
     assert!(f[0].message.contains("imu"), "names the drifted sensor");
 }
 
+#[test]
+fn a_startup_stagger_on_one_clock_is_named_as_a_late_start_not_drift() {
+    // The first real rig log (a ROS 2 recording, one recorder clock) failed `RIG_SYNC` with "a
+    // 2955 ms drift": CAN recorded from t=0 and the drivers came up 2.2–2.9 s later, all ending
+    // together. On a single clock a span difference is nothing but the two edges — no rate drift is
+    // measurable there, the capture clocks are `autonomy.sensor-clock`'s — so the finding stays,
+    // but it must say what the edges show rather than claim a clock ran fast.
+    let can: Vec<i64> = (0..=500).map(|i| i * 10_000_000).collect(); // 0..5 s
+    let late: Vec<i64> = (290..=500).map(|i| i * 10_000_000).collect(); // 2.9..5 s
+    let ep = episode(
+        0,
+        vec![
+            rig_stream_ts("can", Modality::CanSignal, &can),
+            rig_stream_ts("imu", Modality::Imu, &can),
+            rig_stream_ts("lidar", Modality::PointCloud, &late),
+        ],
+    );
+    let f = autonomy::RigSync::default().run(&dataset(vec![ep]));
+    assert_eq!(f.len(), 1, "{f:?}");
+    assert_eq!(f[0].code, "AUTONOMY.RIG_SYNC");
+    assert_eq!(f[0].severity, Severity::Error);
+    let m = &f[0].message;
+    assert!(!m.contains("drift"), "a late start is not drift: {m}");
+    assert!(
+        m.contains("`lidar` starts 2900.0 ms after `imu`"),
+        "names the late start and its size: {m}"
+    );
+    assert!(
+        !m.contains("stops"),
+        "the ends agree, so no tail is named: {m}"
+    );
+    assert!(f[0].remedy.to_lowercase().contains("trim"), "{f:?}");
+}
+
+#[test]
+fn a_truncated_tail_on_one_clock_is_named_as_an_early_stop() {
+    let ep = episode(
+        0,
+        vec![
+            rig_stream("lidar", Modality::PointCloud, 1_000_000_000),
+            rig_stream("gnss", Modality::Gnss, 1_000_000_000),
+            rig_stream("imu", Modality::Imu, 700_000_000),
+        ],
+    );
+    let f = autonomy::RigSync::default().run(&dataset(vec![ep]));
+    assert_eq!(f.len(), 1, "{f:?}");
+    let m = &f[0].message;
+    assert!(m.contains("`imu` stops 300.0 ms before `lidar`"), "{m}");
+    assert!(!m.contains("starts"), "the starts agree: {m}");
+    assert!(!m.contains("drift"), "{m}");
+}
+
+#[test]
+fn a_span_difference_across_two_clocks_is_still_reported_as_drift() {
+    // Across clocks no edge is comparable, so a duration difference is all there is to say — and
+    // there it is the drift the check was written to find.
+    let mut imu = rig_stream("imu", Modality::Imu, 700_000_000);
+    imu.clock_id = "imu-clock".into();
+    let ep = episode(
+        0,
+        vec![
+            rig_stream("lidar", Modality::PointCloud, 1_000_000_000),
+            rig_stream("gnss", Modality::Gnss, 1_000_000_000),
+            imu,
+        ],
+    );
+    let f = autonomy::RigSync::default().run(&dataset(vec![ep]));
+    assert_eq!(f.len(), 1, "{f:?}");
+    assert!(f[0].message.contains("300.0 ms drift"), "{}", f[0].message);
+}
+
 /// A rig whose sensors cannot be *compared* is not a rig that was found synchronized.
 ///
 /// One sensor published a single scan — a driver that came up and stopped — so only one stream has a

@@ -3064,13 +3064,13 @@ fn the_autonomy_quickstart_still_prints_what_it_says_it_does() {
     );
     let rig_sync = stdout
         .lines()
-        .find(|l| l.contains("rig sensors are out of sync"))
+        .find(|l| l.contains("rig sensors do not cover the same window"))
         .expect("the RIG_SYNC message");
     // The page wraps the message across lines, so compare the half that carries the numbers.
     let measured = rig_sync
         .split_once("— ")
         .map(|(_, rest)| {
-            rest.split(',')
+            rest.split(" (")
                 .next()
                 .unwrap_or_default()
                 .trim()

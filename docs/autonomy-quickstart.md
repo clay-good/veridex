@@ -44,14 +44,16 @@ cargo run -p veridex-cli -- check /tmp/av.mcap
 ```
   Status:   FAIL   Trust: 76 (C)  [data 81 · provenance 66%]
   [error] AUTONOMY.RIG_SYNC  episode 0
-      rig sensors are out of sync — `/imu/data` spans 700.0 ms but `/odom` spans 1000.0 ms,
-      a 300.0 ms drift across 5 sensors
-      remedy: Re-synchronize the rig against a common time base, or record and apply per-sensor
-              trigger/latency offsets before fusing.
+      rig sensors do not cover the same window of clock `mcap-log` —
+      `/imu/data` stops 300.0 ms before `/odom` (700.0 ms spanned against 1000.0 ms, across 5 sensors)
+      remedy: Trim each episode to the window every sensor covers, or find why the sensor came
+              online late or stopped early. …
 ```
 
-Two findings, both about the same rig fault: the IMU stops 300 ms early, so `RIG_SYNC` reports the
-spread and `TEMPORAL.END_OFFSET` reports the tail. The camera publishes its `CameraInfo` beside its
+Two findings, both about the same rig fault: the IMU stops 300 ms early, so `RIG_SYNC` names the
+short sensor and its early stop, and `TEMPORAL.END_OFFSET` reports the tail. Every stream in an MCAP
+shares the recorder's clock, so the message speaks of edges, not drift: on one clock a span
+difference is only a late start or an early stop. The camera publishes its `CameraInfo` beside its
 images, so the rig is calibrated and the projection into the image is defined. Nothing here is about
 `/tf_static`, which this demo publishes latched —
 exactly as a real ROS 2 stack does — so the checks that ask whether a stream covers the recording's

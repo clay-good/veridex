@@ -121,20 +121,21 @@ impl RigSync {
             // naming a log topic as the sensor that drifted. Their timing is still covered, by
             // `TEMPORAL.START_OFFSET` / `TEMPORAL.END_OFFSET`, which say what is actually true about
             // them without claiming they are sensors.
-            let mut spans: Vec<(&str, i64, i64)> = ep
+            let mut spans: Vec<SensorSpan> = ep
                 .streams
                 .iter()
                 .filter(|s| s.modality.is_sensor())
                 .filter_map(|s| {
-                    span_bounds(s).map(|(lo, hi)| {
-                        (
-                            s.name.as_str(),
-                            hi.saturating_sub(lo),
-                            crate::checks::temporal::sampling_period_ns(s),
-                        )
+                    span_bounds(s).map(|(lo, hi)| SensorSpan {
+                        name: s.name.as_str(),
+                        clock: s.clock_id.as_str(),
+                        lo,
+                        hi,
+                        span: hi.saturating_sub(lo),
+                        period: crate::checks::temporal::sampling_period_ns(s),
                     })
                 })
-                .filter(|(_, span, _)| *span > 0)
+                .filter(|s| s.span > 0)
                 .collect();
             if spans.len() < 2 {
                 if !frames_read {
@@ -175,10 +176,10 @@ impl RigSync {
                 );
                 continue;
             }
-            spans.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(b.0)));
-            let (tight_name, tight_span, tight_period) = spans[0];
-            let (wide_name, wide_span, wide_period) = spans[spans.len() - 1];
-            let spread = wide_span - tight_span;
+            spans.sort_by(|a, b| a.span.cmp(&b.span).then_with(|| a.name.cmp(b.name)));
+            let tight = spans[0];
+            let wide = spans[spans.len() - 1];
+            let spread = wide.span - tight.span;
             // A rig is multi-rate by construction — a 10 Hz LiDAR beside a 100 Hz IMU beside a 5 Hz
             // GNSS — and each sensor's span quantizes to its own period, so a perfectly synchronized
             // rig shows a spread of up to the slower sensor's period with no drift at all. Widen the
@@ -186,40 +187,137 @@ impl RigSync {
             // fires on every honest rig carrying a sensor slower than 20 Hz.
             let allowance = self
                 .tolerance_ns
-                .saturating_add(tight_period.max(wide_period));
+                .saturating_add(tight.period.max(wide.period));
             if spread > allowance {
-                findings.push(
-                    Finding::new(
-                        self.id(),
-                        Category::Autonomy,
-                        Severity::Error,
-                        Location::Episode { episode: ep.index },
-                        "AUTONOMY.RIG_SYNC",
-                        format!(
-                            "episode {}: rig sensors are out of sync — `{tight_name}` spans \
-                             {:.1} ms but `{wide_name}` spans {:.1} ms, a {:.1} ms drift across \
-                             {} sensors",
-                            ep.index,
-                            tight_span as f64 / 1e6,
-                            wide_span as f64 / 1e6,
-                            spread as f64 / 1e6,
-                            spans.len(),
-                        ),
-                    )
-                    .with_risk(
-                        "A sensor out of sync with the rest of the rig mis-aligns its observations \
-                         from every other sensor and from the ego trajectory, so fused perception \
-                         and world-model training learn from inconsistent snapshots of the scene.",
-                    )
-                    .with_remedy(
-                        "Re-synchronize the rig against a common time base, or record and apply \
-                         per-sensor trigger/latency offsets before fusing.",
-                    ),
-                );
+                findings.push(rig_sync_finding(
+                    self.id(),
+                    ep.index,
+                    tight,
+                    wide,
+                    spans.len(),
+                ));
             }
         }
         findings
     }
+}
+
+/// One rig sensor's measured window, as [`RigSync`] compares it.
+#[derive(Clone, Copy)]
+struct SensorSpan<'a> {
+    name: &'a str,
+    clock: &'a str,
+    lo: i64,
+    hi: i64,
+    span: i64,
+    period: i64,
+}
+
+/// The `AUTONOMY.RIG_SYNC` finding for a rig whose tightest- and widest-spanning sensors differ by
+/// more than the allowance.
+///
+/// What the difference *is* depends on whether the two share a clock. Across clocks only durations
+/// are comparable, so a duration difference is all there is to say, and it is drift. On one clock the
+/// edges are comparable, and a span difference is exactly how much later the tighter sensor started
+/// plus how much earlier it stopped — nothing else. The first real rig log reached this: CAN recorded
+/// from t=0 and the drivers came up 2–3 s later, all ending together on one recorder clock, and the
+/// finding called it "a 2955 ms drift". No clock ran fast. A rate disagreement between capture clocks
+/// is `autonomy.sensor-clock`'s finding, made from `header.stamp`; it cannot be seen in one recorder
+/// clock's spans. So on a shared clock the finding names the late start and the early stop, each by
+/// its size, and the remedy is to trim to the window every sensor covers.
+///
+/// The finding itself and its severity do not change: an untrimmed window with a sensor missing from
+/// part of it is still a rig whose observations are not all paired, and `world-model-ready` judges
+/// its sync criterion on this check.
+fn rig_sync_finding(
+    check: &'static str,
+    episode: u64,
+    tight: SensorSpan<'_>,
+    wide: SensorSpan<'_>,
+    sensors: usize,
+) -> Finding {
+    let ms = |ns: i64| ns as f64 / 1e6;
+    let location = Location::Episode { episode };
+    if tight.clock != wide.clock {
+        return Finding::new(
+            check,
+            Category::Autonomy,
+            Severity::Error,
+            location,
+            "AUTONOMY.RIG_SYNC",
+            format!(
+                "episode {episode}: rig sensors are out of sync — `{}` spans {:.1} ms but `{}` \
+                 spans {:.1} ms, a {:.1} ms drift across {sensors} sensors",
+                tight.name,
+                ms(tight.span),
+                wide.name,
+                ms(wide.span),
+                ms(wide.span - tight.span),
+            ),
+        )
+        .with_risk(
+            "A sensor out of sync with the rest of the rig mis-aligns its observations from every \
+             other sensor and from the ego trajectory, so fused perception and world-model training \
+             learn from inconsistent snapshots of the scene.",
+        )
+        .with_remedy(
+            "Re-synchronize the rig against a common time base, or record and apply per-sensor \
+             trigger/latency offsets before fusing.",
+        );
+    }
+    // Signed edges: a positive `late` is a later start, a positive `early` an earlier stop. Their
+    // sum is the span difference, which exceeds the allowance, so at least one is non-zero.
+    let late = tight.lo.saturating_sub(wide.lo);
+    let early = wide.hi.saturating_sub(tight.hi);
+    let mut edges = Vec::new();
+    if late != 0 {
+        let side = if late > 0 { "after" } else { "before" };
+        edges.push(format!(
+            "`{}` starts {:.1} ms {side} `{}`",
+            tight.name,
+            ms(late.abs()),
+            wide.name
+        ));
+    }
+    if early != 0 {
+        let side = if early > 0 { "before" } else { "after" };
+        let subject = if edges.is_empty() {
+            format!("`{}`", tight.name)
+        } else {
+            "it".to_string()
+        };
+        edges.push(format!(
+            "{subject} stops {:.1} ms {side} `{}`",
+            ms(early.abs()),
+            wide.name
+        ));
+    }
+    Finding::new(
+        check,
+        Category::Autonomy,
+        Severity::Error,
+        location,
+        "AUTONOMY.RIG_SYNC",
+        format!(
+            "episode {episode}: rig sensors do not cover the same window of clock `{}` — {} \
+             ({:.1} ms spanned against {:.1} ms, across {sensors} sensors)",
+            tight.clock,
+            edges.join(" and "),
+            ms(tight.span),
+            ms(wide.span),
+        ),
+    )
+    .with_risk(
+        "For part of the recording the rig is missing a sensor: those observations have no \
+         counterpart from it, and a loader that pairs sensors by index rather than by time \
+         mis-aligns the whole stream.",
+    )
+    .with_remedy(
+        "Trim each episode to the window every sensor covers, or find why the sensor came online \
+         late or stopped early. On one recorder clock this is an edge of the recording, not a clock \
+         running fast — a capture clock that disagrees with the recorder's is the \
+         `autonomy.sensor-clock` check's finding.",
+    )
 }
 
 /// **GNSS plausibility (design A2 follow-up).** A satellite fix is the one rig measurement whose
@@ -2555,7 +2653,7 @@ impl Check for ImageIntegrity {
                         )
                         .with_risk(
                             "The gap is invisible to every timing check, because the empty frames \
-                             keep the stream's rate and continuity intact. Anything fusing this \
+                             keep the stream's rate and continuity intact. Anything fusing this the \
                              camera with the other sensors is missing its observations over a \
                              stretch of the recording while the timeline says it was present.",
                         )
@@ -3042,7 +3140,7 @@ impl Check for PointCloudLayout {
                             "AUTONOMY.POINT_CLOUD_FIELD_UNTYPED",
                             format!(
                                 "episode {}: stream `{}` declares field(s) `{}` with no element \
-                                 type this reader recognizes, so the width of a point in this \
+                                 type this reader recognizes, so the width of a point in this the \
                                  cloud cannot be computed",
                                 ep.index,
                                 stream.name,
