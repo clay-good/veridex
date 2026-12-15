@@ -149,6 +149,20 @@ impl Check for Monotonicity {
                 if !is_representative {
                     continue;
                 }
+                // How much of the stream is out of order, not only where it starts: one duplicated
+                // frame and a stream whose recorder logged nearly every message at a shared
+                // keyframe time (1,860 of a real IMU's 1,898) read identically from the first
+                // fault alone. Repeats and reversals are counted apart because they have different
+                // fixes — a repeat is a batch or a duplicate, a reversal is frames out of order.
+                let (mut repeats, mut reversals) = (0usize, 0usize);
+                for w in stream.frames.windows(2) {
+                    match w[1].ts.cmp(&w[0].ts) {
+                        std::cmp::Ordering::Equal => repeats += 1,
+                        std::cmp::Ordering::Less => reversals += 1,
+                        std::cmp::Ordering::Greater => {}
+                    }
+                }
+                let steps = stream.frames.len().saturating_sub(1);
                 for i in 1..stream.frames.len() {
                     let prev = stream.frames[i - 1].ts;
                     let cur = stream.frames[i].ts;
@@ -167,7 +181,9 @@ impl Check for Monotonicity {
                                 "TEMPORAL.NON_MONOTONIC",
                                 format!(
                                     "stream `{}` in episode {}: timestamp does not increase at \
-                                     frame {i} ({prev} -> {cur}){}",
+                                     frame {i} ({prev} -> {cur}); of its {steps} step(s), \
+                                     {repeats} repeat a timestamp and {reversals} go \
+                                     backwards{}",
                                     stream.name,
                                     ep.index,
                                     shared_suffix(shared)

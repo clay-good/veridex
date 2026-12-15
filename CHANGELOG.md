@@ -251,6 +251,12 @@ change. Runs end-to-end: ingest → validate → score → report → sign.
 
 ### Fixed
 
+- **`TEMPORAL.NON_MONOTONIC` now says how much of a stream is out of order.** The finding named only
+  the first fault. On the nuScenes recording, `/imu` read "does not increase at frame 1" even though
+  1,860 of its 1,897 steps repeat a timestamp. That message is identical to one duplicated frame. It
+  now counts repeats and backward steps over the whole stream, because a batch and a reordering have
+  different fixes.
+
 - **A real multi-sensor recording, checked end to end, turned up five false findings.** nuScenes
   scene-0061 as ROS 2 MCAP (451 MB: LiDAR, six cameras, five radars, GNSS, IMU, odometry and the
   vehicle's CAN bus) first came back with 73 findings. 50 of them were wrong, and the raw records

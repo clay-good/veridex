@@ -990,6 +990,24 @@ fn non_monotonic_timestamps_are_caught_with_frame_indices() {
 }
 
 #[test]
+fn a_non_monotonic_stream_says_how_much_of_it_is_out_of_order() {
+    // Logged as a converter batches it: three messages at each keyframe time, then one frame out
+    // of order. The first fault alone reads the same as a single duplicated frame.
+    let d = dataset(vec![episode(
+        0,
+        vec![stream("s", "c", None, &[0, 0, 0, 10, 10, 10, 5, 20])],
+    )]);
+    let f = temporal::Monotonicity.run(&d);
+    assert_eq!(f.len(), 1, "{f:#?}");
+    assert!(
+        f[0].message
+            .contains("of its 7 step(s), 4 repeat a timestamp and 1 go backwards"),
+        "{}",
+        f[0].message
+    );
+}
+
+#[test]
 fn repeated_timestamp_is_non_monotonic() {
     let d = dataset(vec![episode(0, vec![stream("s", "c", None, &[0, 10, 10])])]);
     assert_eq!(temporal::Monotonicity.run(&d).len(), 1);
