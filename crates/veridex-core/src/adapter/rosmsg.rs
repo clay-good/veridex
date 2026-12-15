@@ -144,6 +144,30 @@ pub(crate) fn decode_body(
             }
             None => Some(false),
         }
+    } else if super::mcap::schema_is(ros_type, "PoseStamped")
+        || super::mcap::schema_is(ros_type, "PoseWithCovarianceStamped")
+    {
+        // A localizer's output. Graded as values, never promoted to the ego trajectory: the schema
+        // says it is a pose, not whose.
+        match super::cdr::decode_pose_values(
+            data,
+            enc,
+            super::mcap::schema_is(ros_type, "PoseWithCovarianceStamped"),
+        ) {
+            Some(values) => {
+                t.values.push_fixed(&values, &super::cdr::POSE_DIM_NAMES);
+                Some(true)
+            }
+            None => Some(false),
+        }
+    } else if super::mcap::schema_is(ros_type, "PointStamped") {
+        match super::cdr::decode_point_stamped(data, enc) {
+            Some(values) => {
+                t.values.push_fixed(&values, &super::cdr::POINT_DIM_NAMES);
+                Some(true)
+            }
+            None => Some(false),
+        }
     } else if super::mcap::schema_is(ros_type, "BatteryState") {
         // A pack states its own health in its data message, and its readings are what a robot's
         // runtime depends on.
@@ -658,6 +682,25 @@ mod tests {
                     F::F64(-122.1),
                     F::F64(30.0),
                 ],
+            ),
+            (
+                "geometry_msgs/PoseStamped",
+                std::iter::once(F::Header("map"))
+                    .chain([12.0, -3.5, 0.0, 0.0, 0.0, 0.38, 0.92].map(F::F64))
+                    .collect(),
+            ),
+            (
+                "geometry_msgs/PoseWithCovarianceStamped",
+                std::iter::once(F::Header("map"))
+                    .chain([12.0, -3.5, 0.0, 0.0, 0.0, 0.38, 0.92].map(F::F64))
+                    .chain(covariance(36))
+                    .collect(),
+            ),
+            (
+                "geometry_msgs/PointStamped",
+                std::iter::once(F::Header("map"))
+                    .chain([4.0, 1.0, 0.5].map(F::F64))
+                    .collect(),
             ),
             (
                 "sensor_msgs/BatteryState",

@@ -296,7 +296,10 @@ statistical family grade a bag at all: a `sensor_msgs/msg/JointState` (a handful
 `geometry_msgs/msg/Twist` and a `geometry_msgs/msg/Wrench` and their stamped forms (six components
 each), a `sensor_msgs/msg/MagneticField` (the third instrument in the IMU package, and the one heading is
 estimated from), and the one-scalar `sensor_msgs` readings — `Temperature`, `FluidPressure`,
-`RelativeHumidity`, `Illuminance` and `Range`. Every one is read and summarized per dimension,
+`RelativeHumidity`, `Illuminance` and `Range`, a localizer's `geometry_msgs/msg/PoseStamped`,
+`PoseWithCovarianceStamped` and `PointStamped` (graded as values, never taken as the ego
+trajectory: the schema says it is a pose, not whose), and a `sensor_msgs/msg/BatteryState`'s
+voltage, temperature, current, charge and percentage. Every one is read and summarized per dimension,
 exactly as LeRobot's or HDF5's values are, and named by what it is (`linear.x`, `force.z`,
 `temperature`) so a finding says which quantity is wrong. Without them, an arm whose elbow sat pinned
 against its stop, an accelerometer railed at ±16 g, a mobile base commanded at its speed limit for a

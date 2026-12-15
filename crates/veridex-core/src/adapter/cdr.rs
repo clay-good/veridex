@@ -1423,6 +1423,63 @@ fn six_doubles(data: &[u8], enc: Encoding, stamped: bool) -> Option<Vec<Option<f
     (r.remaining() < 8).then_some(values)
 }
 
+/// The name of each scalar [`decode_pose_values`] returns, in the same order.
+pub const POSE_DIM_NAMES: [&str; 7] = [
+    "position.x",
+    "position.y",
+    "position.z",
+    "orientation.x",
+    "orientation.y",
+    "orientation.z",
+    "orientation.w",
+];
+
+/// The name of each scalar [`decode_point_stamped`] returns, in the same order.
+pub const POINT_DIM_NAMES: [&str; 3] = ["point.x", "point.y", "point.z"];
+
+/// Decode a `geometry_msgs/msg/PoseStamped` — `Header`, `Pose { Point position, Quaternion
+/// orientation }` — or, with `with_covariance`, a `PoseWithCovarianceStamped`, whose pose is followed
+/// by a `float64[36]` covariance.
+///
+/// These are what a localizer publishes (`/amcl_pose`, `/localization/pose`, `/current_pose`), and
+/// they went unread: a localizer frozen at one pose because it lost track, or publishing NaNs after
+/// a divergence, was a stream every statistical rule abstained on. The pose is not taken as the ego
+/// trajectory — a `PoseStamped` is as often a goal or a detected object's pose as the vehicle's own,
+/// and the topic name is no proof — so it is graded as values, which claims nothing about whose pose
+/// it is.
+///
+/// Like a `Twist`, seven doubles have no content invariant; the message's exact **length** is what
+/// proves the body is one. The covariance is walked to that end and otherwise dropped: it is the
+/// localizer's uncertainty, not a measurement of the world.
+pub fn decode_pose_values(
+    data: &[u8],
+    enc: Encoding,
+    with_covariance: bool,
+) -> Option<Vec<Option<f64>>> {
+    let mut r = Reader::new(data, enc)?;
+    r.header()?;
+    let values: Vec<Option<f64>> = (0..7)
+        .map(|_| r.f64().map(Some))
+        .collect::<Option<Vec<_>>>()?;
+    if with_covariance {
+        for _ in 0..36 {
+            r.f64()?;
+        }
+    }
+    (r.remaining() < 8).then_some(values)
+}
+
+/// Decode a `geometry_msgs/msg/PointStamped`: `Header`, `Point { float64 x, y, z }` — a tracked
+/// target, a clicked goal, a sensor's measured position. Length is its invariant, as for a pose.
+pub fn decode_point_stamped(data: &[u8], enc: Encoding) -> Option<Vec<Option<f64>>> {
+    let mut r = Reader::new(data, enc)?;
+    r.header()?;
+    let values: Vec<Option<f64>> = (0..3)
+        .map(|_| r.f64().map(Some))
+        .collect::<Option<Vec<_>>>()?;
+    (r.remaining() < 8).then_some(values)
+}
+
 /// The dimension name for a one-scalar `sensor_msgs` measurement, or `None` for a schema that is not
 /// one of them.
 ///
@@ -3851,5 +3908,40 @@ mod tests {
         cdr.string("");
         cdr.string("");
         assert!(decode_battery_state(&cdr.buf, Encoding::Cdr).is_none());
+    }
+
+    #[test]
+    fn a_pose_and_a_point_are_read_to_their_exact_length() {
+        let pose = |cov: bool| {
+            let mut w = W::new();
+            w.header("map");
+            for v in [1.0, 2.0, 0.0, 0.0, 0.0, 0.0, 1.0] {
+                w.f64(v);
+            }
+            if cov {
+                for _ in 0..36 {
+                    w.f64(0.0);
+                }
+            }
+            w.buf
+        };
+        let got = decode_pose_values(&pose(false), Encoding::Cdr, false).expect("decodes");
+        assert_eq!(got[0], Some(1.0));
+        assert_eq!(got[6], Some(1.0));
+        assert!(decode_pose_values(&pose(true), Encoding::Cdr, true).is_some());
+        // A pose read as the other variant is not the same message: too short, or too long.
+        assert!(decode_pose_values(&pose(false), Encoding::Cdr, true).is_none());
+        assert!(decode_pose_values(&pose(true), Encoding::Cdr, false).is_none());
+
+        let mut point = W::new();
+        point.header("map");
+        for v in [3.0, 4.0, 5.0] {
+            point.f64(v);
+        }
+        assert_eq!(
+            decode_point_stamped(&point.buf, Encoding::Cdr),
+            Some(vec![Some(3.0), Some(4.0), Some(5.0)])
+        );
+        assert!(decode_point_stamped(&pose(false), Encoding::Cdr).is_none());
     }
 }

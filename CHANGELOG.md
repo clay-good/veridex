@@ -10,6 +10,14 @@ change. Runs end-to-end: ingest → validate → score → report → sign.
 
 ### Added
 
+- **A localizer's pose is measured.** `geometry_msgs/msg/PoseStamped`,
+  `PoseWithCovarianceStamped` (`/amcl_pose` and its kin) and `PointStamped` were fingerprinted, so a
+  localizer that lost track and published NaN, or froze at one pose, kept its cadence and passed
+  every check. Position and orientation now reach the statistical family as `position.*` and
+  `orientation.*`. They are never promoted to the ego trajectory: a `PoseStamped` is as often a
+  goal as the vehicle's own pose, and the schema does not say which. The message's exact length is
+  its invariant, so a pose read as the covariance variant (or the reverse) is declined.
+
 - **`sensor_msgs/msg/BatteryState` is read, not fingerprinted.** A battery states its own health
   in its data message, and a robot recorded while its pack reported `DEAD` kept publishing on
   cadence and passed every check. The pack's `power_supply_health` now counts toward a

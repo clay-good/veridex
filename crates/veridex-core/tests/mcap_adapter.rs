@@ -4448,3 +4448,75 @@ fn a_battery_reporting_itself_dead_is_a_hardware_error() {
         "battery readings are measured, not fingerprinted"
     );
 }
+
+/// A real `geometry_msgs/msg/PoseWithCovarianceStamped` CDR body at `(x, y)`, heading unchanged.
+fn localizer_pose_body(x: f64, y: f64) -> Vec<u8> {
+    let mut b = vec![0x00, 0x01, 0x00, 0x00];
+    b.extend_from_slice(&1_700_000_000i32.to_le_bytes());
+    b.extend_from_slice(&0u32.to_le_bytes());
+    b.extend_from_slice(&4u32.to_le_bytes());
+    b.extend_from_slice(b"map\0");
+    while (b.len() - 4) % 8 != 0 {
+        b.push(0);
+    }
+    for v in [x, y, 0.0, 0.0, 0.0, 0.0, 1.0] {
+        b.extend_from_slice(&v.to_le_bytes());
+    }
+    for _ in 0..36 {
+        b.extend_from_slice(&0.0f64.to_le_bytes());
+    }
+    b
+}
+
+#[test]
+fn a_localizer_that_diverged_to_nan_is_reported() {
+    // `/amcl_pose` was fingerprinted, so a localizer that lost track and published NaN for the rest
+    // of the run kept its cadence and passed every check.
+    let mut out = Vec::new();
+    {
+        let mut writer = mcap::Writer::new(Cursor::new(&mut out)).expect("writer");
+        let schema = writer
+            .add_schema(
+                "geometry_msgs/msg/PoseWithCovarianceStamped",
+                "ros2msg",
+                b"",
+            )
+            .expect("schema");
+        let channel = writer
+            .add_channel(schema, "/amcl_pose", "cdr", &BTreeMap::new())
+            .expect("channel");
+        for i in 0..40u64 {
+            let body = match i < 30 {
+                true => localizer_pose_body(i as f64 * 0.5, 1.0),
+                false => localizer_pose_body(f64::NAN, f64::NAN),
+            };
+            writer
+                .write_to_known_channel(
+                    &mcap::records::MessageHeader {
+                        channel_id: channel,
+                        sequence: i as u32,
+                        log_time: i * 100_000_000,
+                        publish_time: i * 100_000_000,
+                    },
+                    &body,
+                )
+                .expect("message");
+        }
+        writer.finish().expect("finish");
+    }
+    let path = write_temp_mcap(&out);
+    let ingested = McapAdapter
+        .ingest(
+            &Source::Local(path.to_path_buf()),
+            &IngestOptions::default(),
+        )
+        .expect("ingest");
+    let findings = veridex_core::checks::statistical::NonFiniteObserved.run(&ingested.dataset);
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert_eq!(findings[0].code, "STATISTICAL.NON_FINITE_OBSERVED");
+    assert!(
+        findings[0].message.contains("20 non-finite value(s)"),
+        "ten diverged poses, two NaN coordinates each: {}",
+        findings[0].message
+    );
+}
