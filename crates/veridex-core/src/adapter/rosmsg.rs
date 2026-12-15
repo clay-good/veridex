@@ -667,6 +667,8 @@ mod tests {
                 "sensor_msgs/FluidPressure",
                 vec![F::Header("baro"), F::F64(101_325.0), F::F64(1.0)],
             ),
+            ("std_msgs/Float32", vec![F::F32(5.25)]),
+            ("std_msgs/Float64", vec![F::F64(50.03)]),
             (
                 "sensor_msgs/Range",
                 vec![
