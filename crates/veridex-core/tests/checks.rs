@@ -9899,4 +9899,59 @@ fn a_recorder_pause_does_not_make_every_stream_jitter() {
         stream("b", "c", None, &other),
     ]);
     assert!(f.iter().any(|m| m.contains("stream `a`")), "{f:#?}");
+
+    // A timeline whose first or last frame is the edge of the silence was recording on that side
+    // of it, so it witnesses the pause: `b` starts at the last frame before the hole and ends at the
+    // first frame after another one.
+    let edge = |b: Vec<i64>| {
+        let f = temporal::Gaps::default().run(&dataset(vec![episode(
+            0,
+            vec![stream("a", "c", None, &a), stream("b", "c", None, &b)],
+        )]));
+        f.iter().any(|x| x.code == "TEMPORAL.RECORDING_PAUSED")
+    };
+    let last_before = *a.iter().filter(|t| **t <= 3_000 * MS).max().unwrap();
+    let first_after = *a.iter().filter(|t| **t >= 8_000 * MS).min().unwrap();
+    let starts_at_edge: Vec<i64> = std::iter::once(last_before)
+        .chain((0..100).map(|k| first_after + 5 * MS + k * 50 * MS))
+        .collect();
+    assert!(
+        edge(starts_at_edge),
+        "a timeline starting at the silence's start witnesses it"
+    );
+    let ends_at_edge: Vec<i64> = (0..60)
+        .map(|k| k * 50 * MS + 5 * MS)
+        .filter(|t| *t < 3_000 * MS)
+        .chain(std::iter::once(first_after))
+        .collect();
+    assert!(
+        edge(ends_at_edge),
+        "a timeline ending at the silence's end witnesses it"
+    );
+
+    // Fewer than `MIN_INTERVALS` intervals left once the pause is out is too few to judge: seven
+    // ragged intervals on either side of a pause report nothing, and eight do.
+    for (n, judged) in [(7usize, false), (8, true)] {
+        let mut short = vec![0i64];
+        for k in 0..n {
+            let step = if k % 2 == 0 { 10 } else { 40 };
+            short.push(short.last().unwrap() + step * MS);
+        }
+        let resume = short.last().unwrap() + 5_000 * MS;
+        short.push(resume);
+        let other: Vec<i64> = (0..2_000)
+            .map(|k| k * 5 * MS + 2 * MS)
+            .filter(|t| *t <= short[n] + 5 * MS || *t >= resume - 5 * MS)
+            .filter(|t| *t <= resume + 100 * MS)
+            .collect();
+        let f = jitters(vec![
+            stream("a", "c", None, &short),
+            stream("b", "c", None, &other),
+        ]);
+        assert_eq!(
+            f.iter().any(|m| m.contains("stream `a`")),
+            judged,
+            "{n}: {f:#?}"
+        );
+    }
 }

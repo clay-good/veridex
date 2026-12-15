@@ -5271,6 +5271,40 @@ fn a_bare_std_msgs_number_is_measured_and_a_mode_flag_is_not_called_clamped() {
         "{:?}",
         d.episodes[0].streams[0].observed_body_decodes
     );
+
+    // Two rails are a flag only when both are whole numbers: a channel sitting at 0 or 0.5 and
+    // nowhere between is clamped at both ends, and reported.
+    let half: Vec<Vec<u8>> = (0..100)
+        .map(|i| f64_body(if i % 5 == 0 { 0.5 } else { 0.0 }))
+        .collect();
+    assert!(saturated(&read("std_msgs/msg/Float64", &half)));
+    // `Float64` is read from `std_msgs` only, like `Float32`.
+    let d = read("my_pkg/msg/Float64", &[f64_body(1.0), f64_body(2.0)]);
+    assert!(d.episodes[0].streams[0].observed_body_decodes.is_none());
+
+    // The exemption is for a channel that is one value. A flag inside a vector is a dimension of
+    // that vector, graded as every dimension is: here `data[1]` is a 0/1 flag beside a noisy
+    // `data[0]`, and it is reported.
+    let pair: Vec<Vec<u8>> = (0..100)
+        .map(|i| {
+            let mut b = vec![0x00, 0x01, 0x00, 0x00];
+            for v in [0u32, 0, 2] {
+                b.extend_from_slice(&v.to_le_bytes());
+            }
+            b.extend_from_slice(&(0.1 * (i % 13) as f32).to_le_bytes());
+            b.extend_from_slice(&(if i % 5 == 0 { 1.0f32 } else { 0.0 }).to_le_bytes());
+            b
+        })
+        .collect();
+    let d = read("std_msgs/msg/Float32MultiArray", &pair);
+    assert_eq!(
+        d.episodes[0].streams[0].observed_saturation.map(|s| s.dim),
+        Some(1)
+    );
+    assert!(
+        saturated(&d),
+        "a flag inside a vector is graded as a dimension"
+    );
 }
 
 /// A `std_msgs/msg/Float32MultiArray` CDR body with no layout dimensions.

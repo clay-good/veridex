@@ -1712,7 +1712,9 @@ pub fn decode_std_float_array(
     };
     let read = || -> Option<Vec<f64>> {
         let mut r = Reader::new(data, enc)?;
-        // A dimension is at least a 4-byte label length and two `u32`s.
+        // A dimension is at least a 4-byte label length and two `u32`s. Each one the loop reads
+        // consumes those bytes or fails, so a larger count cannot run past the body either; the
+        // bound refuses a lying count before the loop starts rather than at its end.
         let dims = r.u32()? as usize;
         if dims > data.len() / 12 {
             return None;
