@@ -685,6 +685,28 @@ mod tests {
                 vec![F::U32(0), F::U32(0), F::U32(2), F::F32(3.3), F::F32(-0.05)],
             ),
             (
+                // One labelled dimension, so the label's string and the alignment after it are read.
+                "std_msgs/Float64MultiArray",
+                vec![
+                    F::U32(1),
+                    F::Str("cmd"),
+                    F::U32(2),
+                    F::U32(2),
+                    F::U32(0),
+                    F::U32(2),
+                    F::F64(3.3),
+                    F::F64(-0.05),
+                ],
+            ),
+            (
+                "sensor_msgs/RelativeHumidity",
+                vec![F::Header("hygro"), F::F64(0.42), F::F64(0.001)],
+            ),
+            (
+                "sensor_msgs/Illuminance",
+                vec![F::Header("lux"), F::F64(350.0), F::F64(4.0)],
+            ),
+            (
                 "sensor_msgs/Range",
                 vec![
                     F::Header("sonar"),
