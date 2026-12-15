@@ -137,6 +137,22 @@ The other four are provably equivalent, with the argument at each site. A frame-
 reaches the rollup is never zero. A zero observed rate makes the frame-gap ratio zero. And the
 `episodes`/`readable` counters are created by incrementing them, so they are never zero.
 
+## `structural.rs` and `provenance.rs`
+
+The last two check files without a sweep, in December 2026: 33 comparison flips. All six in
+`provenance.rs` were killed. In `structural.rs`, 21 of 27 were killed and six survived. One of the
+six sits inside a message string, which the harness cannot tell from code. Two had already been
+argued equivalent at their sites (`present_in.len() >= total` and the tracked-pairs ceiling). The
+other three were rules worth pinning:
+
+| Site | The rule | Pinned by |
+| --- | --- | --- |
+| `structural.rs` `missing_count > shown.len()` | When every missing index is listed, the message adds no "(0 more)" | `checks::an_ordinary_index_gap_is_still_reported_exactly` |
+| `structural.rs` `distinct < Self::MIN_DISTINCT_FRACTION` | A stream with exactly 80% distinct frames is near-duplicate evidence: the floor is "at least" | `checks::a_stream_exactly_at_the_distinct_floor_is_evidence` |
+| `structural.rs` `n.len() > 1` in `carries_a_vector` | With no declared shape, one named dimension is a flag and two are a vector | `checks::one_named_dimension_is_a_flag_and_two_are_a_vector` |
+
+With this, every file under `src/checks/` has been swept at least once.
+
 ## Two things the harness gets wrong if you let it
 
 **A mutant that does not compile is not a survivor.** `x as f64 <= y` flipped to `x as f64 < y`

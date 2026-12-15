@@ -719,6 +719,20 @@ fn an_episode_re_uploaded_with_its_tail_trimmed_is_a_near_duplicate() {
 }
 
 #[test]
+fn a_stream_exactly_at_the_distinct_floor_is_evidence() {
+    // Eight distinct frames of ten is exactly `MIN_DISTINCT_FRACTION`, and "at least" includes it.
+    let at_floor: Vec<u8> = vec![0, 1, 2, 3, 4, 5, 6, 7, 7, 7];
+    let trimmed: Vec<u8> = (0..8).collect();
+    let d = dataset(vec![
+        episode(0, vec![near_stream("s", 0, &at_floor)]),
+        episode(1, vec![near_stream("s", 5_000_000_000, &trimmed)]),
+    ]);
+    let f = near_duplicate().run(&d);
+    assert_eq!(f.len(), 1, "{f:?}");
+    assert_eq!(f[0].code, "STRUCTURAL.NEAR_DUPLICATE_EPISODE");
+}
+
+#[test]
 fn two_genuinely_different_episodes_are_not_near_duplicates() {
     let a: Vec<u8> = (0..12).collect();
     let b: Vec<u8> = (100..112).collect();
@@ -5505,6 +5519,8 @@ fn an_ordinary_index_gap_is_still_reported_exactly() {
         "{}",
         f[0].message
     );
+    // Every missing index is already listed, so nothing is left over to count.
+    assert!(!f[0].message.contains("more"), "{}", f[0].message);
 }
 
 #[test]
@@ -6610,6 +6626,22 @@ fn a_single_column_flag_is_not_an_actuator_that_stopped() {
             .collect(),
     );
     assert!(structural::FrozenEpisode.run(&d).is_empty());
+}
+
+#[test]
+fn one_named_dimension_is_a_flag_and_two_are_a_vector() {
+    // With no declared shape, the dimension names say how wide a frame is: a `JointState` naming one
+    // joint carries a single scalar, so a constant one is a flag at rest, not an actuator stopped.
+    let run_with = |names: &[&str]| {
+        let mut d = dataset_with_frozen(5, &[3]);
+        for ep in &mut d.episodes {
+            ep.streams[0].shape = None;
+            ep.streams[0].dim_names = Some(names.iter().map(|n| n.to_string()).collect());
+        }
+        structural::FrozenEpisode.run(&d)
+    };
+    assert!(run_with(&["gripper"]).is_empty());
+    assert_eq!(run_with(&["shoulder", "elbow"]).len(), 1);
 }
 
 #[test]
