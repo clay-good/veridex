@@ -4360,3 +4360,91 @@ fn a_healthy_can_bus_is_read_and_reports_nothing() {
     .run(&ingested.dataset)
     .is_empty());
 }
+
+/// A real `sensor_msgs/msg/BatteryState` CDR body with the given health code.
+fn battery_body(health: u8) -> Vec<u8> {
+    let mut b = vec![0x00, 0x01, 0x00, 0x00];
+    let pad = |b: &mut Vec<u8>, n: usize| {
+        while (b.len() - 4) % n != 0 {
+            b.push(0);
+        }
+    };
+    let string = |b: &mut Vec<u8>, s: &str| {
+        while (b.len() - 4) % 4 != 0 {
+            b.push(0);
+        }
+        b.extend_from_slice(&(s.len() as u32 + 1).to_le_bytes());
+        b.extend_from_slice(s.as_bytes());
+        b.push(0);
+    };
+    b.extend_from_slice(&1_700_000_000i32.to_le_bytes());
+    b.extend_from_slice(&0u32.to_le_bytes());
+    string(&mut b, "base_link");
+    pad(&mut b, 4);
+    for v in [24.1f32, 31.0, -2.5, 8.0, 10.0, 10.0, 0.8] {
+        b.extend_from_slice(&v.to_le_bytes());
+    }
+    b.extend_from_slice(&[2, health, 2, 1]); // status, health, technology, present
+    b.extend_from_slice(&0u32.to_le_bytes()); // cell_voltage
+    b.extend_from_slice(&0u32.to_le_bytes()); // cell_temperature
+    string(&mut b, "rear bay");
+    string(&mut b, "SN-42");
+    b
+}
+
+#[test]
+fn a_battery_reporting_itself_dead_is_a_hardware_error() {
+    // The pack states its own health in its data message. A robot recorded while its battery said
+    // `DEAD` keeps publishing on cadence, so nothing else in the catalog can see it.
+    let mut out = Vec::new();
+    {
+        let mut writer = mcap::Writer::new(Cursor::new(&mut out)).expect("writer");
+        let schema = writer
+            .add_schema("sensor_msgs/msg/BatteryState", "ros2msg", b"")
+            .expect("schema");
+        let channel = writer
+            .add_channel(schema, "/battery", "cdr", &BTreeMap::new())
+            .expect("channel");
+        for i in 0..50u64 {
+            // Healthy for the first ten messages, then the pack reports itself dead.
+            let body = battery_body(if i < 10 { 1 } else { 3 });
+            writer
+                .write_to_known_channel(
+                    &mcap::records::MessageHeader {
+                        channel_id: channel,
+                        sequence: i as u32,
+                        log_time: i * 100_000_000,
+                        publish_time: i * 100_000_000,
+                    },
+                    &body,
+                )
+                .expect("message");
+        }
+        writer.finish().expect("finish");
+    }
+    let path = write_temp_mcap(&out);
+    let ingested = McapAdapter
+        .ingest(
+            &Source::Local(path.to_path_buf()),
+            &IngestOptions::default(),
+        )
+        .expect("ingest");
+    let findings = veridex_core::checks::autonomy::ReportedHealth {
+        max_error_fraction: 0.1,
+    }
+    .run(&ingested.dataset);
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert_eq!(findings[0].code, "AUTONOMY.HARDWARE_ERROR");
+    let m = &findings[0].message;
+    assert!(
+        m.contains("`battery (rear bay)` (hardware `SN-42`) reported `ERROR` on 40 of its 50"),
+        "{m}"
+    );
+    assert!(m.contains("power_supply_health DEAD"), "{m}");
+    // The readings reached the statistical family too.
+    let stream = &ingested.dataset.episodes[0].streams[0];
+    assert!(
+        stream.observed_stats.is_some(),
+        "battery readings are measured, not fingerprinted"
+    );
+}

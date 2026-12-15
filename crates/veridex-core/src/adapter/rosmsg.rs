@@ -144,6 +144,19 @@ pub(crate) fn decode_body(
             }
             None => Some(false),
         }
+    } else if super::mcap::schema_is(ros_type, "BatteryState") {
+        // A pack states its own health in its data message, and its readings are what a robot's
+        // runtime depends on.
+        match super::cdr::decode_battery_state(data, enc) {
+            Some(battery) => {
+                if let Some(values) = &battery.values {
+                    t.values.push_fixed(values, &super::cdr::BATTERY_DIM_NAMES);
+                }
+                t.diagnostics.observe_battery(&battery);
+                Some(true)
+            }
+            None => Some(false),
+        }
     } else if let Some(name) = super::cdr::scalar_measurement_name(ros_type) {
         // Four schemas, one layout: a header, the reading, and its variance.
         match super::cdr::decode_scalar_measurement(data, enc) {
@@ -644,6 +657,27 @@ mod tests {
                     F::F64(37.4),
                     F::F64(-122.1),
                     F::F64(30.0),
+                ],
+            ),
+            (
+                "sensor_msgs/BatteryState",
+                std::iter::once(F::Header("base_link"))
+                    .chain([24.1, 31.0, -2.5, 8.0, 10.0, 10.0, 0.8].map(F::F32))
+                    .chain([F::U8(2), F::U8(2), F::U8(2), F::U8(1)])
+                    .chain([F::U32(2), F::F32(4.02), F::F32(4.01)])
+                    .chain([F::U32(0), F::Str("rear bay"), F::Str("SN-42")])
+                    .collect(),
+            ),
+            (
+                "can_msgs/Frame",
+                vec![
+                    F::Header("can0"),
+                    F::U32(0x0c4),
+                    F::U8(0),
+                    F::U8(0),
+                    F::U8(0),
+                    F::U8(8),
+                    F::Bytes(8),
                 ],
             ),
             (

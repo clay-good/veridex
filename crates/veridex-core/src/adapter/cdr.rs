@@ -1744,6 +1744,112 @@ fn truncate_text(text: &str) -> String {
     text[..end].to_string()
 }
 
+/// The name of each reading [`decode_battery_state`] returns, in the same order.
+pub const BATTERY_DIM_NAMES: [&str; 5] =
+    ["voltage", "temperature", "current", "charge", "percentage"];
+
+/// One `sensor_msgs/msg/BatteryState`, as far as this reader needs it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BatterySample {
+    /// The readings named by [`BATTERY_DIM_NAMES`], `None` where the message says it did not measure
+    /// one; `None` as a whole when the message says no battery is present.
+    pub values: Option<[Option<f64>; 5]>,
+    /// The pack's own health verdict as a diagnostic level and the constant's name, or `None` for
+    /// `POWER_SUPPLY_HEALTH_UNKNOWN` — a battery that does not say has said nothing.
+    pub health: Option<(u8, &'static str)>,
+    /// `battery`, or `battery (<location>)` where the message names where the pack sits.
+    pub component: String,
+    /// The pack's serial number, where it published one.
+    pub hardware_id: Option<String>,
+}
+
+/// Decode a `sensor_msgs/msg/BatteryState`.
+///
+/// Layout: `Header`, `float32 voltage, temperature, current, charge, capacity, design_capacity,
+/// percentage`, `uint8 power_supply_status, power_supply_health, power_supply_technology`,
+/// `bool present`, `float32[] cell_voltage`, `float32[] cell_temperature`, `string location`,
+/// `string serial_number`. ROS 1 before Noetic has neither `temperature` nor `cell_temperature`, so
+/// a ROS 1 body that does not end where the current layout says is read again as the older one —
+/// and only the layout whose last string ends exactly at the end of the body is believed.
+///
+/// A battery is the one component on a mobile robot that states its own **health** in its data
+/// message rather than on a diagnostics topic: `OVERHEAT`, `DEAD`, `OVERVOLTAGE`, a failed safety
+/// timer. A robot recorded while its pack reported itself dead keeps publishing on cadence, and
+/// every other check passes. `COLD` is a warning; `UNKNOWN` is not recorded at all.
+///
+/// The message defines `NaN` as "not measured", so a `NaN` reading is `None` rather than a value —
+/// the statistical family would otherwise report an unmeasured field as a non-finite measurement.
+///
+/// Strict: the status, health and technology codes must be ones the message defines, `present` a
+/// bool, and the cell arrays no longer than the body could hold.
+pub fn decode_battery_state(data: &[u8], enc: Encoding) -> Option<BatterySample> {
+    decode_battery_layout(data, enc, true)
+        .or_else(|| (enc == Encoding::Ros1).then(|| decode_battery_layout(data, enc, false))?)
+}
+
+fn decode_battery_layout(
+    data: &[u8],
+    enc: Encoding,
+    with_temperature: bool,
+) -> Option<BatterySample> {
+    let mut r = Reader::new(data, enc)?;
+    r.header()?;
+    let voltage = r.f32()?;
+    let temperature = if with_temperature { r.f32()? } else { f32::NAN };
+    let current = r.f32()?;
+    let charge = r.f32()?;
+    r.f32()?; // capacity
+    r.f32()?; // design_capacity
+    let percentage = r.f32()?;
+    let status = r.u8()?;
+    let health = r.u8()?;
+    let technology = r.u8()?;
+    let present = r.u8()?;
+    if status > 4 || health > 8 || technology > 6 || present > 1 {
+        return None;
+    }
+    let arrays = if with_temperature { 2 } else { 1 };
+    for _ in 0..arrays {
+        let n = r.u32()? as usize;
+        if n > r.remaining() / 4 {
+            return None;
+        }
+        for _ in 0..n {
+            r.f32()?;
+        }
+    }
+    let location = r.string()?;
+    let serial = r.string()?;
+    if r.remaining() >= 4 {
+        return None;
+    }
+    let measured = |v: f32| v.is_finite().then_some(f64::from(v));
+    let present = present == 1;
+    let health = match health {
+        0 => None,
+        1 => Some((0, "GOOD")),
+        6 => Some((1, "COLD")),
+        2 => Some((2, "OVERHEAT")),
+        3 => Some((2, "DEAD")),
+        4 => Some((2, "OVERVOLTAGE")),
+        5 => Some((2, "UNSPEC_FAILURE")),
+        7 => Some((2, "WATCHDOG_TIMER_EXPIRE")),
+        _ => Some((2, "SAFETY_TIMER_EXPIRE")),
+    };
+    let location = truncate_text(location.trim());
+    let serial = truncate_text(serial.trim());
+    Some(BatterySample {
+        values: present.then(|| [voltage, temperature, current, charge, percentage].map(measured)),
+        // A pack the message says is absent has no health to report.
+        health: health.filter(|_| present),
+        component: match location.is_empty() {
+            true => "battery".to_string(),
+            false => format!("battery ({location})"),
+        },
+        hardware_id: (!serial.is_empty()).then_some(serial),
+    })
+}
+
 /// The component a CAN topic's frames report as, in `autonomy.reported-health`.
 pub const CAN_BUS_COMPONENT: &str = "CAN bus";
 
@@ -1876,6 +1982,17 @@ impl DiagnosticAccum {
         };
         if worse && !message.trim().is_empty() {
             entry.detail = Some(message.to_string());
+        }
+    }
+
+    /// Fold in one `BatteryState`'s own health verdict, where it gave one.
+    pub fn observe_battery(&mut self, b: &BatterySample) {
+        if let Some((level, said)) = b.health {
+            let message = match level {
+                0 => String::new(),
+                _ => format!("power_supply_health {said}"),
+            };
+            self.record(&b.component, level, &message, b.hardware_id.as_deref());
         }
     }
 
@@ -3645,5 +3762,94 @@ mod tests {
         assert!(is_can_frame_schema("can_msgs/Frame"));
         assert!(!is_can_frame_schema("some_pkg/msg/Frame"));
         assert!(!is_can_frame_schema("Frame"));
+    }
+
+    /// A `BatteryState` CDR body with the given percentage, health and presence.
+    fn battery_cdr(percentage: f32, health: u8, present: u8) -> Vec<u8> {
+        let mut w = W::new();
+        w.header("base_link");
+        for v in [24.1, f32::NAN, -2.5, 8.0, 10.0, 10.0, percentage] {
+            w.f32(v);
+        }
+        for b in [2, health, 2, present] {
+            w.u8(b);
+        }
+        w.u32(1);
+        w.f32(4.02);
+        w.u32(0);
+        w.string("rear bay");
+        w.string("SN-42");
+        w.buf
+    }
+
+    #[test]
+    fn a_battery_states_its_readings_and_its_own_health() {
+        let b = decode_battery_state(&battery_cdr(0.8, 3, 1), Encoding::Cdr).expect("decodes");
+        let v = b.values.expect("present");
+        assert_eq!(v[0], Some(f64::from(24.1f32)));
+        assert_eq!(v[1], None, "NaN is the message's word for not measured");
+        assert_eq!(v[4], Some(f64::from(0.8f32)));
+        assert_eq!(b.health, Some((2, "DEAD")));
+        assert_eq!(b.component, "battery (rear bay)");
+        assert_eq!(b.hardware_id.as_deref(), Some("SN-42"));
+        // UNKNOWN says nothing; COLD is a warning; GOOD is a healthy status.
+        let health = |h| {
+            decode_battery_state(&battery_cdr(0.8, h, 1), Encoding::Cdr)
+                .unwrap()
+                .health
+        };
+        assert_eq!(health(0), None);
+        assert_eq!(health(1), Some((0, "GOOD")));
+        assert_eq!(health(6), Some((1, "COLD")));
+        // A pack the message says is absent has neither readings nor health.
+        let absent = decode_battery_state(&battery_cdr(0.8, 3, 0), Encoding::Cdr).unwrap();
+        assert_eq!((absent.values, absent.health), (None, None));
+    }
+
+    #[test]
+    fn a_body_that_is_not_a_battery_state_is_declined() {
+        // A health code the message does not define, a `present` that is not a bool, a body that runs
+        // past its last string, and one cut short inside it.
+        assert!(decode_battery_state(&battery_cdr(0.8, 9, 1), Encoding::Cdr).is_none());
+        assert!(decode_battery_state(&battery_cdr(0.8, 1, 2), Encoding::Cdr).is_none());
+        let mut long = battery_cdr(0.8, 1, 1);
+        long.extend_from_slice(&[0; 4]);
+        assert!(decode_battery_state(&long, Encoding::Cdr).is_none());
+        let full = battery_cdr(0.8, 1, 1);
+        assert!(decode_battery_state(&full[..full.len() - 1], Encoding::Cdr).is_none());
+        // The boundary of each code: the last value the message defines is accepted.
+        assert!(decode_battery_state(&battery_cdr(0.8, 8, 1), Encoding::Cdr).is_some());
+    }
+
+    #[test]
+    fn a_pre_noetic_battery_state_is_read_in_its_own_layout() {
+        // ROS 1 before Noetic: no `temperature`, no `cell_temperature`.
+        let mut r1 = R1 { buf: Vec::new() };
+        r1.header(1, 1_700_000_000_000_000_000, "base_link");
+        for v in [12.0f32, -1.0, 5.0, 10.0, 10.0, 0.5] {
+            r1.buf.extend_from_slice(&v.to_le_bytes());
+        }
+        r1.buf.extend_from_slice(&[1, 2, 2, 1]); // status, health OVERHEAT, technology, present
+        r1.u32(0); // cell_voltage
+        r1.string("");
+        r1.string("");
+        let b = decode_battery_state(&r1.buf, Encoding::Ros1).expect("the older layout decodes");
+        let v = b.values.unwrap();
+        assert_eq!((v[0], v[1], v[4]), (Some(12.0), None, Some(0.5)));
+        assert_eq!(b.health, Some((2, "OVERHEAT")));
+        assert_eq!(b.component, "battery");
+        // A CDR body has one layout: ROS 2 never had the older one, so it is not guessed at.
+        let mut cdr = W::new();
+        cdr.header("base_link");
+        for v in [12.0f32, -1.0, 5.0, 10.0, 10.0, 0.5] {
+            cdr.f32(v);
+        }
+        for b in [1, 2, 2, 1] {
+            cdr.u8(b);
+        }
+        cdr.u32(0);
+        cdr.string("");
+        cdr.string("");
+        assert!(decode_battery_state(&cdr.buf, Encoding::Cdr).is_none());
     }
 }

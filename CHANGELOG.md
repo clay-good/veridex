@@ -10,6 +10,16 @@ change. Runs end-to-end: ingest → validate → score → report → sign.
 
 ### Added
 
+- **`sensor_msgs/msg/BatteryState` is read, not fingerprinted.** A battery states its own health
+  in its data message, and a robot recorded while its pack reported `DEAD` kept publishing on
+  cadence and passed every check. The pack's `power_supply_health` now counts toward a
+  `battery (<location>)` component in `autonomy.reported-health` (`OVERHEAT`, `DEAD`,
+  `OVERVOLTAGE`, `UNSPEC_FAILURE` and the expired timers are `ERROR`; `COLD` is `WARN`; `UNKNOWN` is
+  not counted). Voltage, temperature, current, charge and percentage reach the statistical family,
+  with the message's `NaN` read as unmeasured. The pre-Noetic ROS 1 layout, which lacks the
+  temperature fields, is read too. Both this message and `can_msgs/msg/Frame` are now held to the
+  cross-encoding parity test.
+
 - **A CAN bus recorded as a ROS topic now reports its own failures.** A SocketCAN bridge
   publishes the controller's error frames on the same `can_msgs/msg/Frame` topic as the traffic.
   These bodies were fingerprinted and never read, so a bus that lost its termination or went
