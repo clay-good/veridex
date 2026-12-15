@@ -279,6 +279,18 @@ pub(crate) fn decode_body(
             }
             None => Some(false),
         }
+    } else if super::mcap::schema_is(ros_type, "JointTrajectory") {
+        // An arm's action channel. Only the first point — the setpoint commanded now — is graded;
+        // the rest is the planner's intent, which the robot may never have executed.
+        match super::cdr::decode_joint_trajectory(data, enc) {
+            Some(setpoint) => {
+                if let Some(sample) = setpoint {
+                    t.values.push_joint_state(sample);
+                }
+                Some(true)
+            }
+            None => Some(false),
+        }
     } else if super::mcap::schema_is(ros_type, "Imu") {
         // Thirty-seven doubles and no bulk payload: an IMU message is entirely its own
         // measurement. Slots a `-1` covariance declares absent are held out, not read as zeros.
@@ -681,6 +693,24 @@ mod tests {
                     F::F64(37.4),
                     F::F64(-122.1),
                     F::F64(30.0),
+                ],
+            ),
+            (
+                "trajectory_msgs/JointTrajectory",
+                vec![
+                    F::Header("base_link"),
+                    F::U32(2),
+                    F::Str("shoulder"),
+                    F::Str("elbow"),
+                    F::U32(1),
+                    F::U32(2),
+                    F::F64(0.4),
+                    F::F64(-0.2),
+                    F::U32(0),
+                    F::U32(0),
+                    F::U32(0),
+                    F::U32(0),
+                    F::U32(500_000_000),
                 ],
             ),
             (

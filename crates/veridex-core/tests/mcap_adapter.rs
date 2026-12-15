@@ -4520,3 +4520,90 @@ fn a_localizer_that_diverged_to_nan_is_reported() {
         findings[0].message
     );
 }
+
+/// A real one-point `trajectory_msgs/msg/JointTrajectory` CDR body commanding `positions`.
+fn trajectory_body(positions: [f64; 2]) -> Vec<u8> {
+    let mut b = vec![0x00, 0x01, 0x00, 0x00];
+    let align = |b: &mut Vec<u8>, n: usize| {
+        while (b.len() - 4) % n != 0 {
+            b.push(0);
+        }
+    };
+    let string = |b: &mut Vec<u8>, s: &str| {
+        while (b.len() - 4) % 4 != 0 {
+            b.push(0);
+        }
+        b.extend_from_slice(&(s.len() as u32 + 1).to_le_bytes());
+        b.extend_from_slice(s.as_bytes());
+        b.push(0);
+    };
+    let u32 = |b: &mut Vec<u8>, v: u32| {
+        while (b.len() - 4) % 4 != 0 {
+            b.push(0);
+        }
+        b.extend_from_slice(&v.to_le_bytes());
+    };
+    b.extend_from_slice(&1_700_000_000i32.to_le_bytes());
+    b.extend_from_slice(&0u32.to_le_bytes());
+    string(&mut b, "base_link");
+    u32(&mut b, 2);
+    string(&mut b, "shoulder");
+    string(&mut b, "elbow");
+    u32(&mut b, 1); // one point
+    u32(&mut b, 2);
+    align(&mut b, 8);
+    for p in positions {
+        b.extend_from_slice(&p.to_le_bytes());
+    }
+    for _ in 0..3 {
+        u32(&mut b, 0); // velocities, accelerations, effort
+    }
+    u32(&mut b, 0); // time_from_start.sec
+    u32(&mut b, 0); // time_from_start.nanosec
+    b
+}
+
+#[test]
+fn a_nan_setpoint_sent_to_an_arm_controller_is_reported() {
+    // An arm commanded through a trajectory topic: the command channel was fingerprinted, so a
+    // planner that started sending NaN to the elbow's controller passed every check.
+    let mut out = Vec::new();
+    {
+        let mut writer = mcap::Writer::new(Cursor::new(&mut out)).expect("writer");
+        let schema = writer
+            .add_schema("trajectory_msgs/msg/JointTrajectory", "ros2msg", b"")
+            .expect("schema");
+        let channel = writer
+            .add_channel(schema, "/arm_controller/command", "cdr", &BTreeMap::new())
+            .expect("channel");
+        for i in 0..40u64 {
+            let elbow = if i < 30 { i as f64 * 0.01 } else { f64::NAN };
+            writer
+                .write_to_known_channel(
+                    &mcap::records::MessageHeader {
+                        channel_id: channel,
+                        sequence: i as u32,
+                        log_time: i * 50_000_000,
+                        publish_time: i * 50_000_000,
+                    },
+                    &trajectory_body([0.3, elbow]),
+                )
+                .expect("message");
+        }
+        writer.finish().expect("finish");
+    }
+    let path = write_temp_mcap(&out);
+    let ingested = McapAdapter
+        .ingest(
+            &Source::Local(path.to_path_buf()),
+            &IngestOptions::default(),
+        )
+        .expect("ingest");
+    let findings = veridex_core::checks::statistical::NonFiniteObserved.run(&ingested.dataset);
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert!(
+        findings[0].message.contains("10 non-finite value(s)"),
+        "{}",
+        findings[0].message
+    );
+}

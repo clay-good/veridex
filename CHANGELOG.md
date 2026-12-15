@@ -10,6 +10,14 @@ change. Runs end-to-end: ingest → validate → score → report → sign.
 
 ### Added
 
+- **An arm's commanded setpoint is measured.** A `trajectory_msgs/msg/JointTrajectory` is a plan,
+  not a measurement, so it is graded as what it is: the arm's action channel, as `/cmd_vel` is a
+  base's. Only the first point is graded, the setpoint commanded now, under the message's joint
+  names, the same way `JointState` is summarized. The later points are the planner's intent, which the
+  robot may never have executed. Every point is still walked to prove the body: each array empty or
+  one per joint, `time_from_start` never going backwards, every count bounded by the body. A NaN or
+  a railed command sent to a controller now reaches the statistical family.
+
 - **A localizer's pose is measured.** `geometry_msgs/msg/PoseStamped`,
   `PoseWithCovarianceStamped` (`/amcl_pose` and its kin) and `PointStamped` were fingerprinted, so a
   localizer that lost track and published NaN, or froze at one pose, kept its cadence and passed

@@ -298,8 +298,11 @@ each), a `sensor_msgs/msg/MagneticField` (the third instrument in the IMU packag
 estimated from), and the one-scalar `sensor_msgs` readings — `Temperature`, `FluidPressure`,
 `RelativeHumidity`, `Illuminance` and `Range`, a localizer's `geometry_msgs/msg/PoseStamped`,
 `PoseWithCovarianceStamped` and `PointStamped` (graded as values, never taken as the ego
-trajectory: the schema says it is a pose, not whose), and a `sensor_msgs/msg/BatteryState`'s
-voltage, temperature, current, charge and percentage. Every one is read and summarized per dimension,
+trajectory: the schema says it is a pose, not whose), a `sensor_msgs/msg/BatteryState`'s
+voltage, temperature, current, charge and percentage, and a `trajectory_msgs/msg/JointTrajectory`'s
+**first point** — the setpoint an arm is commanded to now, graded as its action channel the way
+`/cmd_vel` is a base's (the later points are the planner's intent, which the robot may never have
+executed, so they are not graded). Every one is read and summarized per dimension,
 exactly as LeRobot's or HDF5's values are, and named by what it is (`linear.x`, `force.z`,
 `temperature`) so a finding says which quantity is wrong. Without them, an arm whose elbow sat pinned
 against its stop, an accelerometer railed at ±16 g, a mobile base commanded at its speed limit for a

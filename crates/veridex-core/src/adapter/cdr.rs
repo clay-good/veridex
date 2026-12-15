@@ -1423,6 +1423,77 @@ fn six_doubles(data: &[u8], enc: Encoding, stamped: bool) -> Option<Vec<Option<f
     (r.remaining() < 8).then_some(values)
 }
 
+/// The most points one `JointTrajectory` may carry before it is declined. A planner's trajectory is
+/// tens to a few thousand points; this bounds what a corrupt count can make the reader walk.
+const MAX_TRAJECTORY_POINTS: usize = 1 << 16;
+
+/// Decode a `trajectory_msgs/msg/JointTrajectory` and return the setpoint it commands **now**: the
+/// first point's positions, velocities and efforts, under the message's joint names.
+///
+/// Layout: `Header`, `string[] joint_names`, then `JointTrajectoryPoint[] points`, each
+/// `float64[] positions, velocities, accelerations, effort` and a `Duration time_from_start`.
+///
+/// A trajectory is a plan, not a measurement, so it is graded as what it is: an arm's **action
+/// channel**, the way `/cmd_vel` is a base's. A position-controlled arm is very often commanded with a
+/// one-point trajectory, and that point is the setpoint — a command pinned at a joint's rail, or a
+/// NaN sent to a controller, is the fault the statistical family exists to catch on an actuator. The
+/// later points are the planner's intent for the future; grading them would report a plan the robot
+/// may never have executed as if it were the robot's state, so they are walked to prove the body and
+/// otherwise dropped.
+///
+/// Strict, per the message definition: every array in every point is either empty or one per joint,
+/// `time_from_start` never goes backwards, and every declared count is bounded by what the body could
+/// hold. The outer `Option` says whether the body is a trajectory at all; the inner one whether its
+/// first point commands any position — an empty trajectory is a legal "stop", and a velocity-only one
+/// has no position to grade.
+pub fn decode_joint_trajectory(data: &[u8], enc: Encoding) -> Option<Option<JointSample>> {
+    let mut r = Reader::new(data, enc)?;
+    r.header()?;
+    let joints = r.u32()? as usize;
+    if joints > data.len() / 4 {
+        return None;
+    }
+    let mut names = Vec::with_capacity(joints);
+    for _ in 0..joints {
+        names.push(r.string()?);
+    }
+    let points = r.u32()? as usize;
+    // A point is at least four empty-array lengths and a duration.
+    if points > MAX_TRAJECTORY_POINTS || points > data.len() / 24 {
+        return None;
+    }
+    let mut first = None;
+    let mut last_time = i64::MIN;
+    for i in 0..points {
+        let mut arrays: [Vec<f64>; 4] = Default::default();
+        for a in arrays.iter_mut() {
+            let n = r.u32()? as usize;
+            if n != 0 && n != joints {
+                return None;
+            }
+            *a = (0..n).map(|_| r.f64()).collect::<Option<Vec<f64>>>()?;
+        }
+        let time = i64::from(r.i32()?) * 1_000_000_000 + i64::from(r.i32()?);
+        if time < last_time {
+            return None;
+        }
+        last_time = time;
+        if i == 0 {
+            let [positions, velocities, _accelerations, efforts] = arrays;
+            first = Some(JointSample {
+                names: names.clone(),
+                positions,
+                velocities,
+                efforts,
+            });
+        }
+    }
+    if r.remaining() >= 8 {
+        return None;
+    }
+    Some(first.filter(|p| !p.positions.is_empty()))
+}
+
 /// The name of each scalar [`decode_pose_values`] returns, in the same order.
 pub const POSE_DIM_NAMES: [&str; 7] = [
     "position.x",
@@ -3943,5 +4014,61 @@ mod tests {
             Some(vec![Some(3.0), Some(4.0), Some(5.0)])
         );
         assert!(decode_point_stamped(&pose(false), Encoding::Cdr).is_none());
+    }
+
+    /// A `JointTrajectory` CDR body over `joints`, one point per `(positions, time_ns)`.
+    fn trajectory_cdr(joints: &[&str], points: &[(&[f64], i32)]) -> Vec<u8> {
+        let mut w = W::new();
+        w.header("base_link");
+        w.u32(joints.len() as u32);
+        for j in joints {
+            w.string(j);
+        }
+        w.u32(points.len() as u32);
+        for (positions, t) in points {
+            w.u32(positions.len() as u32);
+            for p in *positions {
+                w.f64(*p);
+            }
+            for _ in 0..3 {
+                w.u32(0); // velocities, accelerations, effort
+            }
+            w.i32(0);
+            w.i32(*t);
+        }
+        w.buf
+    }
+
+    #[test]
+    fn a_trajectory_commands_its_first_point() {
+        let body = trajectory_cdr(
+            &["shoulder", "elbow"],
+            &[(&[0.1, 0.2], 0), (&[0.5, 0.6], 500_000_000)],
+        );
+        let got = decode_joint_trajectory(&body, Encoding::Cdr)
+            .expect("a trajectory")
+            .expect("its first point commands positions");
+        assert_eq!(got.names, ["shoulder", "elbow"]);
+        assert_eq!(got.positions, [0.1, 0.2], "the setpoint now, not the plan");
+        // An empty trajectory is a legal stop: a trajectory, commanding nothing.
+        assert_eq!(
+            decode_joint_trajectory(&trajectory_cdr(&["shoulder"], &[]), Encoding::Cdr),
+            Some(None)
+        );
+    }
+
+    #[test]
+    fn a_body_that_is_not_a_trajectory_is_declined() {
+        // One position for two joints; time running backwards; a body that runs on.
+        let short = trajectory_cdr(&["a", "b"], &[(&[0.1], 0)]);
+        assert!(decode_joint_trajectory(&short, Encoding::Cdr).is_none());
+        let backwards = trajectory_cdr(&["a"], &[(&[0.1], 500), (&[0.2], 100)]);
+        assert!(decode_joint_trajectory(&backwards, Encoding::Cdr).is_none());
+        let mut long = trajectory_cdr(&["a"], &[(&[0.1], 0)]);
+        long.extend_from_slice(&[0; 8]);
+        assert!(decode_joint_trajectory(&long, Encoding::Cdr).is_none());
+        // Two points at the same instant are not time running backwards.
+        let same = trajectory_cdr(&["a"], &[(&[0.1], 100), (&[0.2], 100)]);
+        assert!(decode_joint_trajectory(&same, Encoding::Cdr).is_some());
     }
 }
