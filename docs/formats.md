@@ -522,6 +522,12 @@ scalars and a bare `std_msgs` float or float array — into the observed values 
 points) is still only fingerprinted, and a message type with no typed decoder is fingerprinted whole,
 which the run says out loud.
 
+Two common types are left undecoded on purpose. A `sensor_msgs/msg/Joy`'s trigger axes rest at ±1
+when released, so grading them would call every gamepad clamped. And a `std_msgs` integer (`Int32`
+and its kin) usually holds a gear, a mode or an error code: a category, not a measurement. A gear
+that sits in first for most of a drive is not a saturated channel. Both are fingerprinted, and
+their topics are named among the streams the statistical family could not measure.
+
 ROS 1 serialization puts the same fields in the same order as CDR, but it is not the same encoding:
 there is no four-byte encapsulation header, there is no alignment padding between primitives, and
 every `std_msgs/Header` carries a `seq` counter that ROS 2's does not. All three are handled in one
