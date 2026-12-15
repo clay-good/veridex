@@ -321,7 +321,12 @@ No code until this change is approved; this is the build plan.
       recorder stopped for 1,450 s of the 1,864 s; `/scan` is empty in 231
       of 233 sweeps; a SICK scanner's stamps step back by up to 7 ms; one point layout declares
       `echo` twice; and a diagnostics node reported ERROR throughout. `certify` says NOT READY, and
-      the certificate verifies offline.
+      the certificate verifies offline. A last round read the vehicle telemetry published as bare
+      `std_msgs` floats and float arrays: it found a front steering sensor that read 0 for the whole
+      drive and a 65.5 spike in the rear steering, and taught saturation that a 0/1 mode flag is not
+      a clamped channel. It also kept the recorder's pauses out of `TEMPORAL.JITTER` (69 jittery
+      streams to 46, each now reporting its real interval). The nuScenes run above was re-checked
+      after these changes and still returns the same 23 findings.
 - [x] Reproduce detection of an injected single-sensor sync drift and a LiDAR-camera miscalibration.
       The sync-drift half is reproduced end-to-end on a synthetic rig: `make_demo_mcap -- <out> av`
       writes a five-sensor MCAP rig (camera/LiDAR/IMU/GNSS/odometry) with the IMU span cut ~0.30 s,
