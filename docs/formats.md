@@ -324,7 +324,9 @@ statistical family grade a bag at all: a `sensor_msgs/msg/JointState` (a handful
 `geometry_msgs/msg/Twist` and a `geometry_msgs/msg/Wrench` and their stamped forms (six components
 each), a `sensor_msgs/msg/MagneticField` (the third instrument in the IMU package, and the one heading is
 estimated from), and the one-scalar `sensor_msgs` readings — `Temperature`, `FluidPressure`,
-`RelativeHumidity`, `Illuminance` and `Range`, a localizer's `geometry_msgs/msg/PoseStamped`,
+`RelativeHumidity`, `Illuminance` and `Range`, a bare `std_msgs/msg/Float32` or `Float64` (graded
+as `data`: the type vehicle telemetry is most often published as, and read only from `std_msgs`, with
+the body exactly the one value), a localizer's `geometry_msgs/msg/PoseStamped`,
 `PoseWithCovarianceStamped` and `PointStamped` (graded as values, never taken as the ego
 trajectory: the schema says it is a pose, not whose), a `sensor_msgs/msg/BatteryState`'s
 voltage, temperature, current, charge and percentage, and a `trajectory_msgs/msg/JointTrajectory`'s
@@ -512,8 +514,8 @@ Message **bodies** are decoded, so a `.bag` reaches every family a rosbag2 recor
 `PointCloud2`'s point layout and per-sweep return count, an `Image`'s or `CompressedImage`'s
 dimensions, a `CameraInfo`'s intrinsics and a `TFMessage`'s transform tree into `dataset.calibration`,
 an `Odometry`'s pose into the episode's ego trajectory, and the messages whose whole payload is their
-measurement — `JointState`, `Imu`, `NavSatFix`, `Twist`, `Wrench`, `Range` and the one-reading
-scalars — into the observed values the statistical family grades. The bulk payload (the pixels, the
+measurement — `JointState`, `Imu`, `NavSatFix`, `Twist`, `Wrench`, `Range`, the one-reading
+scalars and a bare `std_msgs` float — into the observed values the statistical family grades. The bulk payload (the pixels, the
 points) is still only fingerprinted, and a message type with no typed decoder is fingerprinted whole,
 which the run says out loud.
 

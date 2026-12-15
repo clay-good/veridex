@@ -277,6 +277,15 @@ pub(crate) fn decode_body(
             }
             None => Some(false),
         }
+    } else if let Some(decoded) = super::cdr::decode_std_float(ros_type, data, enc) {
+        // A bare number on a topic: a speed, a steering angle, a battery voltage.
+        match decoded {
+            Some(value) => {
+                t.values.push_fixed(&[Some(value)], &["data"]);
+                Some(true)
+            }
+            None => Some(false),
+        }
     } else if super::mcap::schema_is(ros_type, "Range") {
         // A reading the rangefinder's own window disowns is "nothing there", not a distance.
         match super::cdr::decode_range_value(data, enc) {

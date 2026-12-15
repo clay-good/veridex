@@ -1664,6 +1664,28 @@ pub fn decode_scalar_measurement(data: &[u8], enc: Encoding) -> Option<f64> {
     (r.remaining() < 8).then_some(value)
 }
 
+/// Decode a `std_msgs/Float32` or `Float64`: the one field `data`, and nothing else.
+///
+/// The type vehicle telemetry is most often published as: a speed feedback, a steering angle, a
+/// battery voltage. Fingerprinted, a speed sensor stuck at one value or publishing NaN passed every
+/// check. Only `std_msgs` qualifies, because `Float32` is too generic a name to trust from another
+/// package, and the body has to be exactly the one value.
+pub fn decode_std_float(schema_name: &str, data: &[u8], enc: Encoding) -> Option<Option<f64>> {
+    let wide = if schema_name.starts_with("std_msgs/")
+        && super::mcap::schema_is(schema_name, "Float64")
+    {
+        true
+    } else if schema_name.starts_with("std_msgs/") && super::mcap::schema_is(schema_name, "Float32")
+    {
+        false
+    } else {
+        return None;
+    };
+    let mut r = Reader::new(data, enc)?;
+    let value = if wide { r.f64()? } else { f64::from(r.f32()?) };
+    Some((r.remaining() == 0).then_some(value))
+}
+
 /// Decode a `sensor_msgs/msg/Range`: `Header`, `uint8 radiation_type`, `float32 field_of_view`,
 /// `float32 min_range`, `float32 max_range`, `float32 range`.
 ///

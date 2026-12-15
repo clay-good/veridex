@@ -5205,3 +5205,70 @@ fn the_vehicles_localization_is_not_counted_as_the_rigs_calibration() {
         "no calibration provenance from a localization: {known:?}"
     );
 }
+
+#[test]
+fn a_bare_std_msgs_number_is_measured_and_a_mode_flag_is_not_called_clamped() {
+    // A shuttle bus publishes its speed, steering and battery as `std_msgs/Float32`. Fingerprinted,
+    // a steering sensor that read 0 for the whole drive, and one 65.5 spike among readings under
+    // 1.5, passed every check.
+    let f32_body = |x: f32| {
+        let mut b = vec![0x00, 0x01, 0x00, 0x00];
+        b.extend_from_slice(&x.to_le_bytes());
+        b
+    };
+    let f64_body = |x: f64| {
+        let mut b = vec![0x00, 0x01, 0x00, 0x00];
+        b.extend_from_slice(&x.to_le_bytes());
+        b
+    };
+    let read = |schema: &str, payloads: &[Vec<u8>]| {
+        ingest_bytes(&build_mcap_series(schema, "/x", payloads)).dataset
+    };
+    let saturated = |d: &veridex_core::cdm::Dataset| {
+        veridex_core::checks::statistical::Saturation::default()
+            .run(d)
+            .iter()
+            .any(|f| f.code == "STATISTICAL.SATURATED")
+    };
+
+    // A dead steering sensor: 0 throughout, with a rare -0.018.
+    let steering: Vec<Vec<u8>> = (0..100)
+        .map(|i| f32_body(if i % 50 == 7 { -0.018 } else { 0.0 }))
+        .collect();
+    let d = read("std_msgs/msg/Float32", &steering);
+    let stream = &d.episodes[0].streams[0];
+    assert_eq!(stream.dim_names.as_deref(), Some(&["data".to_string()][..]));
+    let decodes = stream.observed_body_decodes.expect("bodies were tried");
+    assert_eq!((decodes.attempted, decodes.failed), (100, 0));
+    assert!(saturated(&d), "a dead analog channel is still reported");
+
+    // A mode flag published as a number: 0 or 1, mostly 0. Every value is on a whole-number rail.
+    let mode: Vec<Vec<u8>> = (0..100)
+        .map(|i| f64_body(if i % 5 == 0 { 1.0 } else { 0.0 }))
+        .collect();
+    let d = read("std_msgs/msg/Float64", &mode);
+    assert!(
+        d.episodes[0].streams[0].observed_saturation.is_some(),
+        "the flag was measured"
+    );
+    assert!(
+        !saturated(&d),
+        "a two-state flag sits at a rail by construction"
+    );
+
+    // A body that is not exactly the one value is counted as a failed decode, and a `Float32` from
+    // another package is not read at all.
+    let mut long = f32_body(1.0);
+    long.extend_from_slice(&[0; 4]);
+    let d = read("std_msgs/msg/Float32", &[long.clone(), long]);
+    let decodes = d.episodes[0].streams[0]
+        .observed_body_decodes
+        .expect("bodies were tried");
+    assert_eq!((decodes.attempted, decodes.failed), (2, 2));
+    let d = read("my_pkg/msg/Float32", &[f32_body(1.0), f32_body(2.0)]);
+    assert!(
+        d.episodes[0].streams[0].observed_body_decodes.is_none(),
+        "{:?}",
+        d.episodes[0].streams[0].observed_body_decodes
+    );
+}

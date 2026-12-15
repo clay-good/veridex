@@ -10,6 +10,17 @@ change. Runs end-to-end: ingest → validate → score → report → sign.
 
 ### Added
 
+- **A bare `std_msgs/Float32` or `Float64` is measured.** Vehicle telemetry is most often published
+  as a bare number: a speed feedback, a steering angle, a battery voltage. These topics were only
+  fingerprinted, so a sensor stuck at one value or publishing NaN passed every check. The value now
+  reaches the statistical family as `data`. Only `std_msgs` is read, because `Float32` is too generic
+  a name to trust from another package, and the body must be exactly the one value. On the shuttle
+  bag this found a front steering sensor that read 0 for the whole drive, and a 65.5 spike in the
+  rear steering, whose other readings stay under 1.5. A mode or flag published as a number (every
+  sample on one of two whole-number rails, such as `/speed_mode` holding 0 or 1) is not called
+  saturated, the same way a boolean channel is not. This applies only to a single-value channel: a
+  dimension inside a vector is graded as before.
+
 - **An arm's commanded setpoint is measured.** A `trajectory_msgs/msg/JointTrajectory` is a plan,
   not a measurement, so it is graded as what it is: the arm's action channel, as `/cmd_vel` is a
   base's. Only the first point is graded, the setpoint commanded now, under the message's joint

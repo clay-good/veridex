@@ -98,6 +98,24 @@ impl Check for Saturation {
                 if is_boolean_dtype(stream.dtype.as_deref()) {
                     continue;
                 }
+                // The same channel without the dtype: a mode or flag published as a number on a topic
+                // of its own, every sample on one of two whole-number rails. A shuttle's
+                // `/speed_mode` is a `std_msgs/Float32` holding 0 or 1, and "81% sit at its minimum"
+                // described a mode that was mostly off. A clamped analog channel has values between
+                // its rails, and a dead one rarely lands on whole numbers: the same bag's front
+                // steering read 0 and -0.018, and is still reported. Only a single-value stream: a
+                // dimension of a vector (a gripper in an arm's action) is graded as it always was.
+                let single_value = stream
+                    .observed_dim_stats
+                    .as_ref()
+                    .map_or(true, |dims| dims.len() <= 1);
+                if single_value
+                    && sat.at_min + sat.at_max == sat.sample_count
+                    && sat.min.fract() == 0.0
+                    && sat.max.fract() == 0.0
+                {
+                    continue;
+                }
                 // A non-finite rail is not a rail. `NaN == NaN` is false, so a NaN-railed stream
                 // slipped past the check above and was reported as "90% of values sit exactly at
                 // its minimum (NaN)" — a saturation claim about a value that is not a value. The
