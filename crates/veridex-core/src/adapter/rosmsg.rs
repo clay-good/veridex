@@ -905,6 +905,44 @@ mod tests {
     }
 
     #[test]
+    fn every_decoder_survives_a_truncated_or_damaged_body_under_every_type_name() {
+        // A topic's schema name is content too, so any decoder can be handed any body, cut short by a
+        // half-written file or with a byte flipped in a length or count. The sweep in `cdr.rs` covers
+        // eight decoders by name; this one goes through the dispatch, so it covers every message the
+        // reader decodes, including each one added after it. It asserts only that nothing panics:
+        // what a damaged body decodes *to* is each decoder's own test.
+        let fixtures = fixtures();
+        let types: Vec<&str> = fixtures.iter().map(|(t, _)| *t).collect();
+        for (_, fields) in &fixtures {
+            for enc in [Encoding::Cdr, Encoding::Ros1] {
+                let body = render(fields, enc);
+                let mut damaged: Vec<Vec<u8>> =
+                    (0..=body.len()).map(|cut| body[..cut].to_vec()).collect();
+                // A fixed linear congruential generator, so a failure is reproducible from the index.
+                let mut state = 0x5eed_u64;
+                for _ in 0..64 {
+                    state = state
+                        .wrapping_mul(6_364_136_223_846_793_005)
+                        .wrapping_add(1);
+                    let mut b = body.clone();
+                    if !b.is_empty() {
+                        let at = (state >> 33) as usize % b.len();
+                        b[at] ^= ((state >> 20) & 0xFF) as u8 | 1;
+                    }
+                    damaged.push(b);
+                }
+                for b in &damaged {
+                    for ros_type in &types {
+                        let mut sink = Sink::default();
+                        sink.decode(ros_type, b, enc);
+                        let _ = sink.summary();
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_body_in_the_other_encoding_is_not_read_as_a_reading() {
         // The other half of the claim: the encodings really are different, so reading a body the
         // wrong way must not quietly produce the right answer. Where a wrong read still decodes —
