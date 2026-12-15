@@ -101,6 +101,27 @@ MAX_INTERVAL_CV` matches the outer gate's own boundary at a float CV nothing aim
 are filtered to positive before it; and `stream_offsets_ms`'s one-day ceiling is a sanity bound whose
 refusal above it is what is tested.
 
+The mid-December 2026 stretch (recorder pauses kept out of `TEMPORAL.JITTER`, the bare `std_msgs`
+float and float-array decoders, and saturation's two-rail exemption) was swept with 13 mutants, a
+few of them condition removals rather than flips. Six were killed at once and six were rules worth
+pinning:
+
+| Site | The rule | Pinned by |
+| --- | --- | --- |
+| `temporal.rs` `s.0 <= silence.0` / `s.1 >= silence.1` | A timeline whose first or last frame is the edge of the silence was recording on that side of it, so it witnesses the pause | `checks::a_recorder_pause_does_not_make_every_stream_jitter` |
+| `temporal.rs` `intervals.len() < Self::MIN_INTERVALS` (after the pause filter) | Seven intervals left once a pause is out are too few to judge; eight are judged | the same test |
+| `statistical.rs` `dims.len() <= 1` | The two-rail exemption is for a single-value channel; a flag inside a vector is graded as a dimension | `mcap_adapter::a_bare_std_msgs_number_is_measured_and_a_mode_flag_is_not_called_clamped` |
+| `statistical.rs` `sat.max.fract() == 0.0` | Both rails must be whole numbers: a channel on 0 and 0.5 is clamped, not a flag | the same test |
+| `cdr.rs` the `std_msgs/` prefix on `Float64` | `Float64` is read from `std_msgs` only, like `Float32` | the same test |
+
+The thirteenth, `dims > data.len() / 12` in the multi-array decoder, is provably equivalent: each
+dimension the loop reads consumes its 12 bytes or fails, so a looser bound cannot run past the body.
+The argument is recorded at the site. Separately, a sweep that runs every prefix and 64 byte flips
+of each parity fixture through the decoder dispatch
+(`rosmsg::tests::every_decoder_survives_a_truncated_or_damaged_body_under_every_type_name`) now
+covers the no-panic promise for every message the reader decodes, not only the eight decoders the
+older sweep in `cdr.rs` names.
+
 ## Two things the harness gets wrong if you let it
 
 **A mutant that does not compile is not a survivor.** `x as f64 <= y` flipped to `x as f64 < y`
