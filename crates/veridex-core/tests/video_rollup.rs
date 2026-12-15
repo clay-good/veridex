@@ -272,3 +272,21 @@ fn a_systematic_length_delta_does_not_hide_a_re_encode() {
         );
     }
 }
+
+/// A rate of zero on either side is not a rate to compare. Declared, it is corrupt metadata that
+/// `temporal.rate-validity` reports, and dividing by it would make every container look infinitely
+/// off. Observed, the probe could not measure the file, which is not the same as "plays at 0 fps".
+#[test]
+fn a_zero_rate_on_either_side_is_not_an_fps_mismatch() {
+    for (declared, observed) in [(0.0, 30.0), (30.0, 0.0)] {
+        let mut media = read("ep0.mp4", 10);
+        media.declared.fps = Some(declared);
+        media.observed.fps = Some(observed);
+        let f = run(&dataset(vec![episode(0, video_stream(10, media))]));
+        assert!(
+            !f.iter().any(|f| f.code == "VIDEO.FPS_MISMATCH"),
+            "declared {declared}, observed {observed}: {:?}",
+            f.iter().map(|f| f.code.as_str()).collect::<Vec<_>>()
+        );
+    }
+}

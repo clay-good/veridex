@@ -83,6 +83,8 @@ impl Check for MediaReadable {
                 episode,
                 stream: stream.to_string(),
             };
+            // Every entry was created by counting an episode, so `*episodes` is never zero and the
+            // `> 0` clause cannot change the answer; it guards the meaning, not a reachable case.
             let wholly_absent = per_stream
                 .get(stream)
                 .is_some_and(|(episodes, missing, _)| episodes == missing && *episodes > 0);
@@ -461,6 +463,8 @@ impl Check for MediaConformance {
                 // VIDEO.FPS_MISMATCH, one defect reported once.
                 if let (Some(gap_ns), Some(fps)) = (media.longest_frame_gap_ns, media.observed.fps)
                 {
+                    // A zero rate makes the nominal interval infinite and `intervals` zero, so
+                    // `>` and `>=` here cannot differ in what is reported.
                     if fps.is_finite() && fps > 0.0 {
                         let nominal_ns = 1e9 / fps;
                         let intervals = gap_ns as f64 / nominal_ns;
@@ -630,6 +634,8 @@ impl Check for MediaConformance {
         // reports on those, and the ones it skipped are named in that finding's own wording.
         for (stream, seen) in counted {
             let readable = seen.readable;
+            // An entry exists only once a readable container was counted, so `readable` is never
+            // zero here; the guard documents intent, and `>=` would behave the same.
             if readable > 0 && seen.timing == 0 {
                 findings.push(
                     Finding::new(

@@ -122,6 +122,21 @@ of each parity fixture through the decoder dispatch
 covers the no-panic promise for every message the reader decodes, not only the eight decoders the
 older sweep in `cdr.rs` names.
 
+## `semantic.rs` and `video.rs`
+
+The two check files no earlier sweep had covered were swept in December 2026: 18 comparison flips.
+Against the targeted tests 10 survived, but that run had left out `tests/video_rollup.rs`. Rerun
+against the video tests in full, four more were killed. Of the six survivors, two (both halves of
+one guard) were a rule worth pinning:
+
+| Site | The rule | Pinned by |
+| --- | --- | --- |
+| `video.rs` `df > 0.0` / `of > 0.0` in the fps comparison | A zero rate on either side is not a rate to compare: declared, it is `temporal.rate-validity`'s finding; observed, the file was not measured | `video_rollup::a_zero_rate_on_either_side_is_not_an_fps_mismatch` |
+
+The other four are provably equivalent, with the argument at each site. A frame-count delta that
+reaches the rollup is never zero. A zero observed rate makes the frame-gap ratio zero. And the
+`episodes`/`readable` counters are created by incrementing them, so they are never zero.
+
 ## Two things the harness gets wrong if you let it
 
 **A mutant that does not compile is not a survivor.** `x as f64 <= y` flipped to `x as f64 < y`
