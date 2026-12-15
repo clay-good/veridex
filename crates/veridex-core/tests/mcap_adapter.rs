@@ -5121,3 +5121,87 @@ fn a_topics_namespace_names_its_device_not_its_data() {
         assert_eq!(got, *want, "{topic}");
     }
 }
+
+#[test]
+fn the_vehicles_localization_is_not_counted_as_the_rigs_calibration() {
+    // A shuttle bag's only transform was `map -> base_link`, republished as it drove. Its first pose,
+    // where the vehicle happened to be when recording began, was kept as rig geometry, and a bag
+    // with no sensor extrinsics at all scored in-band calibration provenance from it.
+    let tf = |parent: &str, child: &str, x: f64| {
+        let mut b = Cdr::new();
+        b.u32(1);
+        b.header(parent);
+        b.string(child);
+        for v in [x, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0] {
+            b.f64(v);
+        }
+        b.buf
+    };
+    let odom = |x: f64| {
+        let mut b = Cdr::new();
+        b.header("map");
+        b.string("base_link");
+        for v in [x, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0] {
+            b.f64(v);
+        }
+        b.buf
+    };
+    let record = |with_rig_edge: bool| {
+        let mut msgs = Vec::new();
+        if with_rig_edge {
+            msgs.push((
+                "tf2_msgs/msg/TFMessage",
+                "/tf_static",
+                0,
+                0,
+                tf("base_link", "lidar", 0.5),
+            ));
+        }
+        for k in 0..5u64 {
+            let x = k as f64;
+            msgs.push((
+                "tf2_msgs/msg/TFMessage",
+                "/tf",
+                0,
+                k * 100_000_000,
+                tf("map", "base_link", x),
+            ));
+            msgs.push((
+                "nav_msgs/msg/Odometry",
+                "/odom",
+                0,
+                k * 100_000_000,
+                odom(x),
+            ));
+        }
+        ingest_bytes(&build_mcap_records(&msgs))
+    };
+    let edges = |i: &veridex_core::adapter::Ingested| -> Vec<(String, String)> {
+        i.dataset
+            .calibration
+            .iter()
+            .flat_map(|c| &c.transforms)
+            .map(|t| (t.parent_frame.clone(), t.child_frame.clone()))
+            .collect()
+    };
+
+    let rig = record(true);
+    assert_eq!(
+        edges(&rig),
+        vec![("base_link".to_string(), "lidar".to_string())]
+    );
+
+    let bare = record(false);
+    assert!(edges(&bare).is_empty(), "{:?}", edges(&bare));
+    let known: Vec<_> = bare
+        .dataset
+        .provenance
+        .iter()
+        .flat_map(|p| &p.elements)
+        .filter(|e| e.key == "calibration")
+        .collect();
+    assert!(
+        known.is_empty(),
+        "no calibration provenance from a localization: {known:?}"
+    );
+}

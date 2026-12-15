@@ -309,7 +309,9 @@ numbers every message in the file**, no number repeats across channels. Each cha
 belong to the other channels, so the counter is disclosed (as an unmapped `message.sequence`)
 rather than graded per sensor. A `/tf` edge from a world frame (`map`, `odom`, `world`, `earth`)
 that moves is the vehicle being localized. When odometry already supplies the ego trajectory, that
-edge is disclosed as a second account of the drive, not as rig geometry left unread.
+edge is disclosed as a second account of the drive, not as rig geometry left unread. It is also
+left out of the calibration: its first pose is where the vehicle stood when recording began, not
+where a sensor is mounted, so a bag whose only transform is its localization has no transform tree.
 
 Every header-first message also supplies its `header.stamp` — the time the **sensor** says it
 sampled, as distinct from the log time the **recorder** wrote it at, which is the only clock a bag's

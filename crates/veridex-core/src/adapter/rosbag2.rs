@@ -1424,7 +1424,7 @@ impl Adapter for Rosbag2Adapter {
         let mut unread_sources = Vec::new();
         let localization = contents
             .moved_frames
-            .take_localization(!contents.ego.is_empty());
+            .take_localization(!contents.ego.is_empty(), &mut contents.transforms);
         if !contents.moved_frames.is_empty() {
             unread_sources.push(UnmappedField {
                 source_path: "tf".into(),

@@ -315,7 +315,9 @@ No code until this change is approved; this is the build plan.
       Two follow-ups trimmed the noise: a topic's message type now decides its modality rather than
       its namespace (31 errors to 23), and the recorder's 18 pauses on every stream at once are one
       `TEMPORAL.RECORDING_PAUSED` rather than 381 `TEMPORAL.GAP`s (510 warnings to 130).
-      What remains is true: `/tf_static` recorded nothing, so 20 sensors have no extrinsics; the
+      A fourth follow-up dropped the moving `map -> base_link` from the calibration, where its first
+      pose had passed for rig geometry. The bag now reads as having no transform tree at all.
+      What remains is true: `/tf_static` recorded nothing, so the rig has no extrinsics; the
       recorder stopped for 1,450 s of the 1,864 s; `/scan` is empty in 231
       of 233 sweeps; a SICK scanner's stamps step back by up to 7 ms; one point layout declares
       `echo` twice; and a diagnostics node reported ERROR throughout. `certify` says NOT READY, and

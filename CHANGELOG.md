@@ -266,6 +266,14 @@ change. Runs end-to-end: ingest → validate → score → report → sign.
   were none. No step is timed shorter than the trajectory's median interval now. A real jump at
   that cadence, or inside a burst, still fires.
 
+- **The vehicle's localization is no longer counted as the rig's calibration.** A moving
+  `map -> base_link` edge was already disclosed as the localization, but its first pose stayed in
+  `Dataset.calibration`. The shuttle bag's only transform was that edge, so a rig with no sensor
+  extrinsics earned "recorded in-band" calibration provenance (16%). Its 20 sensors were judged
+  against a tree that named only the vehicle, and the edge decided which odometry topic was kept.
+  The edge now leaves the calibration in all three ROS readers. The bag reads as what it is: no
+  transform tree (`CALIBRATION_INCOMPLETE`), calibration provenance missing, still NOT READY.
+
 - **A recorder that pauses is reported once, not once per stream.** A live shuttle-bus bag went
   silent on every topic at once 18 times (1,450 s of its 1,864 s), and each pause came back as a
   `TEMPORAL.GAP` on every stream: 381 of its 434 gap warnings. A gap that falls in a silence across

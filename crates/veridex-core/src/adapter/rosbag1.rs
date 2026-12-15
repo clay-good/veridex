@@ -278,6 +278,14 @@ impl Adapter for Rosbag1Adapter {
         // The rig, as the recording's own messages describe it: the transform tree its `TFMessage`s
         // publish and the intrinsics its `CameraInfo`s carry, both decoded from bodies rather than
         // claimed by a sidecar.
+        // The vehicle's localization first: it is motion, not rig geometry, and it leaves the
+        // transform tree before that tree is asked which odometry it can place.
+        if let Some(localization) = walk
+            .moved_frames
+            .take_localization(!walk.ego.is_empty(), &mut walk.transforms)
+        {
+            walk.unmapped.push(localization);
+        }
         let (ego_poses, ego_frame, ego_note) =
             std::mem::take(&mut walk.ego).finish(walk.transforms.keys());
         walk.unmapped.extend(ego_note);
@@ -291,9 +299,6 @@ impl Adapter for Rosbag1Adapter {
         };
         // An edge the recording republished with a different pose: a rig whose frames moved, read as
         // one that stood still. Disclosed rather than dropped.
-        if let Some(localization) = walk.moved_frames.take_localization(ego_poses.is_some()) {
-            walk.unmapped.push(localization);
-        }
         if !walk.moved_frames.is_empty() {
             walk.unread.push(UnmappedField {
                 source_path: "tf".into(),

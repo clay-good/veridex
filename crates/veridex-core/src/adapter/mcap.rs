@@ -918,6 +918,9 @@ impl Adapter for McapAdapter {
 
         // Assemble the decoded rig calibration (transform tree + camera intrinsics), if any.
         // The ego trajectory, from one odometry topic, ordered by timestamp.
+        // The vehicle's localization first: it is motion, not rig geometry, and it leaves the
+        // transform tree before that tree is asked which odometry it can place.
+        let localization = moved_frames.take_localization(!ego.is_empty(), &mut transforms);
         let (ego_poses, ego_frame, ego_note) = ego.finish(transforms.keys());
         let calibration = if transforms.is_empty() && intrinsics.is_empty() {
             None
@@ -1103,8 +1106,6 @@ impl Adapter for McapAdapter {
         // A file with no summary section is not a fault — a streaming writer legitimately omits one
         // — so it disables the reconciliation rather than failing the read, and says so.
         let mut unread_sources = refused_values;
-        let localization =
-            moved_frames.take_localization(dataset.episodes.iter().any(|e| e.ego_poses.is_some()));
         if !moved_frames.is_empty() {
             unread_sources.push(UnmappedField {
                 source_path: "tf".into(),

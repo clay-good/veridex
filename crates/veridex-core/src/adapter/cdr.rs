@@ -1312,9 +1312,15 @@ impl MovingFrames {
     /// every sensor placement was judged at the start of the log, on a rig whose sensors never
     /// moved. With a trajectory read from odometry, this is a second account of motion the CDM
     /// already holds once, which is an unmapped field; with none, it stays an unread source.
+    ///
+    /// The edges also leave `transforms`, the rig's calibration. The pose kept there was the first
+    /// one, which is where the vehicle happened to be when the recording began; counted as the
+    /// rig's geometry, a shuttle bag with no sensor extrinsics at all earned in-band calibration
+    /// provenance from its own localization.
     pub fn take_localization(
         &mut self,
         has_trajectory: bool,
+        transforms: &mut std::collections::BTreeMap<(String, String), crate::cdm::Transform>,
     ) -> Option<crate::adapter::UnmappedField> {
         if !has_trajectory {
             return None;
@@ -1327,6 +1333,11 @@ impl MovingFrames {
                     .is_some_and(|parent| Self::WORLD_FRAMES.contains(&parent))
             });
         self.edges = rig;
+        for edge in &world {
+            if let Some((parent, child)) = edge.split_once(" -> ") {
+                transforms.remove(&(parent.to_string(), child.to_string()));
+            }
+        }
         (!world.is_empty()).then(|| crate::adapter::UnmappedField {
             source_path: "tf".into(),
             note: format!(
