@@ -1225,6 +1225,64 @@ fn a_grossly_overstated_rate_does_not_flood_the_gap_report() {
     assert_eq!(gaps2[0].code, "TEMPORAL.GAP");
 }
 
+/// A recorder that stops stops every stream at once. A shuttle bag paused that way 18 times, and
+/// each pause came back once per topic: 434 gap warnings for one fact. It is reported once now, and
+/// a stream that stopped on its own is still a gap of its own.
+#[test]
+fn a_pause_on_every_stream_at_once_is_one_finding_not_one_per_stream() {
+    const MS: i64 = 1_000_000;
+    // `a` at 10 Hz, `b` at 20 Hz offset by 5 ms; neither logs from 3 s to 8 s, and `a` alone drops
+    // 1.0 s to 1.5 s.
+    let a: Vec<i64> = (0..100)
+        .map(|k| k * 100 * MS)
+        .filter(|t| !(*t > 1_000 * MS && *t < 1_500 * MS) && !(*t > 3_000 * MS && *t < 8_000 * MS))
+        .collect();
+    let b: Vec<i64> = (0..200)
+        .map(|k| k * 50 * MS + 5 * MS)
+        .filter(|t| !(*t > 3_000 * MS && *t < 8_000 * MS))
+        .collect();
+    let d = dataset(vec![episode(
+        0,
+        vec![stream("a", "c", None, &a), stream("b", "c", None, &b)],
+    )]);
+    let f = temporal::Gaps::default().run(&d);
+    let paused: Vec<_> = f
+        .iter()
+        .filter(|x| x.code == "TEMPORAL.RECORDING_PAUSED")
+        .collect();
+    assert_eq!(paused.len(), 1, "{f:#?}");
+    assert!(
+        paused[0].message.contains("1 time(s)"),
+        "{}",
+        paused[0].message
+    );
+    assert!(
+        paused[0].message.contains("account for 2 gap(s)"),
+        "{}",
+        paused[0].message
+    );
+    let gaps: Vec<_> = f.iter().filter(|x| x.code == "TEMPORAL.GAP").collect();
+    assert_eq!(gaps.len(), 1, "only `a`'s own drop: {f:#?}");
+    assert!(
+        gaps[0].message.contains("stream `a`"),
+        "{}",
+        gaps[0].message
+    );
+
+    // Alone, a stream's silence is that stream's gap: nothing else was recording to say otherwise.
+    let alone = dataset(vec![episode(0, vec![stream("b", "c", None, &b)])]);
+    let f = temporal::Gaps::default().run(&alone);
+    assert!(
+        f.iter().all(|x| x.code != "TEMPORAL.RECORDING_PAUSED"),
+        "{f:#?}"
+    );
+    assert_eq!(
+        f.iter().filter(|x| x.code == "TEMPORAL.GAP").count(),
+        1,
+        "{f:#?}"
+    );
+}
+
 #[test]
 fn jitter_flags_an_irregular_timeline() {
     // Intervals alternate 40 ms / 160 ms: mean 100 ms, std 60 ms → cv 0.6, above the 0.5 default.

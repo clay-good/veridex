@@ -312,8 +312,11 @@ No code until this change is approved; this is the build plan.
       odometry topics pooled into one trajectory (a 64,000 km/s "jump", a 24,000° IMU disagreement,
       a 363 m GNSS one); 57 recorder bursts read as teleports up to 1,700 m/s (zero by header
       stamp); and two cameras outside the transform tree reported as disconnected from each other.
-      What remains is true: `/tf_static` recorded nothing, so 27 sensors have no extrinsics; the
-      recorder paused 48 times on every stream at once (the GAP findings); `/scan` is empty in 231
+      Two follow-ups trimmed the noise: a topic's message type now decides its modality rather than
+      its namespace (31 errors to 23), and the recorder's 18 pauses on every stream at once are one
+      `TEMPORAL.RECORDING_PAUSED` rather than 381 `TEMPORAL.GAP`s (510 warnings to 130).
+      What remains is true: `/tf_static` recorded nothing, so 20 sensors have no extrinsics; the
+      recorder stopped for 1,450 s of the 1,864 s; `/scan` is empty in 231
       of 233 sweeps; a SICK scanner's stamps step back by up to 7 ms; one point layout declares
       `echo` twice; and a diagnostics node reported ERROR throughout. `certify` says NOT READY, and
       the certificate verifies offline.

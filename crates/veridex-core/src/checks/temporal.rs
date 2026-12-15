@@ -479,6 +479,25 @@ impl Gaps {
     const MIN_ON_CADENCE: f64 = 0.90;
 }
 
+/// The longest interval strictly inside `(start, end)` in which no stream logged a frame, bounded
+/// by frames on either side, from every frame time in the episode (`logged`, sorted). `None` when
+/// the interval is empty.
+fn longest_silence(logged: &[i64], start: i64, end: i64) -> Option<(i64, i64)> {
+    if end <= start {
+        return None;
+    }
+    let lo = logged.partition_point(|&t| t <= start);
+    let hi = logged.partition_point(|&t| t < end);
+    let inside = logged.get(lo..hi).unwrap_or(&[]);
+    std::iter::once(start)
+        .chain(inside.iter().copied())
+        .chain(std::iter::once(end))
+        .collect::<Vec<_>>()
+        .windows(2)
+        .map(|w| (w[0], w[1]))
+        .max_by_key(|(a, b)| b - a)
+}
+
 /// How a stream's positive intervals that do not exceed `threshold` sit around `median`: their
 /// coefficient of variation, and the fraction within half a period of `median`.
 ///
@@ -510,7 +529,11 @@ impl Check for Gaps {
         "temporal.gap"
     }
     fn finding_codes(&self) -> &'static [&'static str] {
-        &["TEMPORAL.GAP", "TEMPORAL.UNMEASURED_CADENCE"]
+        &[
+            "TEMPORAL.GAP",
+            "TEMPORAL.RECORDING_PAUSED",
+            "TEMPORAL.UNMEASURED_CADENCE",
+        ]
     }
     fn abstention_codes(&self) -> &'static [&'static str] {
         &["TEMPORAL.UNMEASURED_CADENCE"]
@@ -535,6 +558,34 @@ impl Check for Gaps {
         for ep in &dataset.episodes {
             // Streams with no cadence of their own to fall short of: (name, spread, on-cadence share).
             let mut cadenceless: Vec<(&str, f64, f64)> = Vec::new();
+            // Every frame the episode logged, on any stream, to tell a stream that stopped from a
+            // recorder that stopped. A shuttle bag paused 48 times on every topic at once, and each
+            // pause came back once per stream: 434 gap warnings for 48 events.
+            let mut logged: Vec<i64> = ep
+                .streams
+                .iter()
+                .flat_map(|s| s.frames.iter().map(|f| f.ts))
+                .collect();
+            logged.sort_unstable();
+            // The recorder-wide silences found, as (start, end), and the stream gaps they explain.
+            // A silence is the recorder's only when another *timeline* was recording on both sides of
+            // it and said nothing too. Alone, a stream's gap is that stream's; and streams sampled on
+            // one timeline (an MF4 channel group, the signals of one CAN message) are one sampler,
+            // which stopping does not make the recorder's pause.
+            let timelines: BTreeMap<u64, (i64, i64)> = ep
+                .streams
+                .iter()
+                .filter_map(|s| {
+                    Some((
+                        timeline_fingerprint(s),
+                        (s.frames.first()?.ts, s.frames.last()?.ts),
+                    ))
+                })
+                .collect();
+            let spanned_by =
+                |(a, b): (i64, i64)| timelines.values().filter(|s| s.0 <= a && s.1 >= b).count();
+            let mut pauses: BTreeSet<(i64, i64)> = BTreeSet::new();
+            let mut explained = 0usize;
             for stream in measured_streams(ep) {
                 if stream.frames.len() < 2 {
                     continue;
@@ -565,6 +616,17 @@ impl Check for Gaps {
                 for w in stream.frames.windows(2) {
                     let interval = w[1].ts.saturating_sub(w[0].ts) as f64;
                     if interval > threshold {
+                        // Nothing on any stream for at least half of it: the recorder paused, and
+                        // that is reported once for the episode below.
+                        if let Some(silence) = longest_silence(&logged, w[0].ts, w[1].ts) {
+                            if (silence.1 - silence.0) as f64 >= 0.5 * interval
+                                && spanned_by(silence) >= 2
+                            {
+                                pauses.insert(silence);
+                                explained += 1;
+                                continue;
+                            }
+                        }
                         findings.push(
                             Finding::new(
                                 self.id(),
@@ -591,6 +653,41 @@ impl Check for Gaps {
                         );
                     }
                 }
+            }
+            if !pauses.is_empty() {
+                let total: i64 = pauses.iter().map(|(a, b)| b - a).sum();
+                let (start, end) = *pauses
+                    .iter()
+                    .max_by_key(|(a, b)| (b - a, std::cmp::Reverse(*a)))
+                    .expect("non-empty");
+                findings.push(
+                    Finding::new(
+                        self.id(),
+                        Category::Temporal,
+                        Severity::Warning,
+                        Location::Episode { episode: ep.index },
+                        "TEMPORAL.RECORDING_PAUSED",
+                        format!(
+                            "episode {}: the recording stopped on every stream at once {} time(s), \
+                             {:.1} s in all — the longest {:.1} s, from ts {start} to {end}; these \
+                             pauses account for {explained} gap(s) on individual streams, which are \
+                             not reported one by one",
+                            ep.index,
+                            pauses.len(),
+                            total as f64 / NS_PER_S,
+                            (end - start) as f64 / NS_PER_S,
+                        ),
+                    )
+                    .with_risk(
+                        "Nothing was recorded during these intervals, on any sensor: a model \
+                         trained across one sees the world jump, and a sequence sampled over it \
+                         is not a sequence.",
+                    )
+                    .with_remedy(
+                        "Split the episode at each pause, or confirm the recording was meant to \
+                         be gated (for example, recorded only at stops) and trim accordingly.",
+                    ),
+                );
             }
             if !cadenceless.is_empty() {
                 let names = cadenceless

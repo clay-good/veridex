@@ -266,6 +266,14 @@ change. Runs end-to-end: ingest → validate → score → report → sign.
   were none. No step is timed shorter than the trajectory's median interval now. A real jump at
   that cadence, or inside a burst, still fires.
 
+- **A recorder that pauses is reported once, not once per stream.** A live shuttle-bus bag went
+  silent on every topic at once 18 times (1,450 s of its 1,864 s), and each pause came back as a
+  `TEMPORAL.GAP` on every stream: 381 of its 434 gap warnings. A gap that falls in a silence across
+  the whole episode, with another stream recording on both sides of it, now goes into one
+  `TEMPORAL.RECORDING_PAUSED` finding per episode. That finding gives the count, the total and
+  longest duration, and how many stream gaps the pauses account for. A stream that stops on its own
+  is still a `TEMPORAL.GAP`.
+
 - **A topic's namespace no longer overrules its message type.** Modality was guessed from keywords
   in the schema and the whole topic together, with the topic able to win. A `NavSatFix` on
   `/imu/nav_sat_fix` was typed an IMU, a LiDAR's `Imu` on `/lidar_safety/sick_lms_1xx/imu` a LiDAR,
