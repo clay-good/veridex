@@ -498,6 +498,56 @@ fn longest_silence(logged: &[i64], start: i64, end: i64) -> Option<(i64, i64)> {
         .max_by_key(|(a, b)| b - a)
 }
 
+/// Where in an episode the **recorder** stopped, as opposed to one stream.
+///
+/// Built from every frame the episode logged, on any stream, and each timeline's span. A silence is
+/// the recorder's only when another *timeline* was recording on both sides of it and said nothing
+/// too. Alone, a stream's gap is that stream's; and streams sampled on one timeline (an MF4 channel
+/// group, the signals of one CAN message) are one sampler, which stopping does not make the
+/// recorder's pause.
+struct RecorderSilence {
+    logged: Vec<i64>,
+    timelines: Vec<(i64, i64)>,
+}
+
+impl RecorderSilence {
+    fn of(ep: &crate::cdm::Episode) -> Self {
+        let mut logged: Vec<i64> = ep
+            .streams
+            .iter()
+            .flat_map(|s| s.frames.iter().map(|f| f.ts))
+            .collect();
+        logged.sort_unstable();
+        let timelines: BTreeMap<u64, (i64, i64)> = ep
+            .streams
+            .iter()
+            .filter_map(|s| {
+                Some((
+                    timeline_fingerprint(s),
+                    (s.frames.first()?.ts, s.frames.last()?.ts),
+                ))
+            })
+            .collect();
+        RecorderSilence {
+            logged,
+            timelines: timelines.into_values().collect(),
+        }
+    }
+
+    /// The recorder-wide silence inside the interval `(start, end)`, if the recorder paused there:
+    /// nothing on any stream for at least half of it, while at least two timelines were recording.
+    fn pause_within(&self, start: i64, end: i64) -> Option<(i64, i64)> {
+        let silence = longest_silence(&self.logged, start, end)?;
+        let spanned_by = self
+            .timelines
+            .iter()
+            .filter(|s| s.0 <= silence.0 && s.1 >= silence.1)
+            .count();
+        ((silence.1 - silence.0) as f64 >= 0.5 * (end - start) as f64 && spanned_by >= 2)
+            .then_some(silence)
+    }
+}
+
 /// How a stream's positive intervals that do not exceed `threshold` sit around `median`: their
 /// coefficient of variation, and the fraction within half a period of `median`.
 ///
@@ -561,29 +611,8 @@ impl Check for Gaps {
             // Every frame the episode logged, on any stream, to tell a stream that stopped from a
             // recorder that stopped. A shuttle bag paused 48 times on every topic at once, and each
             // pause came back once per stream: 434 gap warnings for 48 events.
-            let mut logged: Vec<i64> = ep
-                .streams
-                .iter()
-                .flat_map(|s| s.frames.iter().map(|f| f.ts))
-                .collect();
-            logged.sort_unstable();
+            let silence = RecorderSilence::of(ep);
             // The recorder-wide silences found, as (start, end), and the stream gaps they explain.
-            // A silence is the recorder's only when another *timeline* was recording on both sides of
-            // it and said nothing too. Alone, a stream's gap is that stream's; and streams sampled on
-            // one timeline (an MF4 channel group, the signals of one CAN message) are one sampler,
-            // which stopping does not make the recorder's pause.
-            let timelines: BTreeMap<u64, (i64, i64)> = ep
-                .streams
-                .iter()
-                .filter_map(|s| {
-                    Some((
-                        timeline_fingerprint(s),
-                        (s.frames.first()?.ts, s.frames.last()?.ts),
-                    ))
-                })
-                .collect();
-            let spanned_by =
-                |(a, b): (i64, i64)| timelines.values().filter(|s| s.0 <= a && s.1 >= b).count();
             let mut pauses: BTreeSet<(i64, i64)> = BTreeSet::new();
             let mut explained = 0usize;
             for stream in measured_streams(ep) {
@@ -618,14 +647,10 @@ impl Check for Gaps {
                     if interval > threshold {
                         // Nothing on any stream for at least half of it: the recorder paused, and
                         // that is reported once for the episode below.
-                        if let Some(silence) = longest_silence(&logged, w[0].ts, w[1].ts) {
-                            if (silence.1 - silence.0) as f64 >= 0.5 * interval
-                                && spanned_by(silence) >= 2
-                            {
-                                pauses.insert(silence);
-                                explained += 1;
-                                continue;
-                            }
+                        if let Some(pause) = silence.pause_within(w[0].ts, w[1].ts) {
+                            pauses.insert(pause);
+                            explained += 1;
+                            continue;
                         }
                         findings.push(
                             Finding::new(
@@ -754,6 +779,9 @@ impl Jitter {
     /// Minimum positive intervals (frames − 1) needed for a meaningful CV; below this the statistic
     /// is too noisy to act on.
     pub const MIN_INTERVALS: usize = 8;
+    /// How many times its median interval an interval must be before it can be a recorder pause
+    /// rather than the stream's own timing.
+    pub const PAUSE_FACTOR: i64 = 3;
 }
 
 impl Check for Jitter {
@@ -781,6 +809,7 @@ impl Check for Jitter {
     fn run(&self, dataset: &Dataset) -> Vec<Finding> {
         let mut findings = Vec::new();
         for ep in &dataset.episodes {
+            let silence = RecorderSilence::of(ep);
             for stream in measured_streams(ep) {
                 // One timeline, one report — see `timeline_group`.
                 let (is_representative, shared) = timeline_group(ep, stream);
@@ -789,12 +818,30 @@ impl Check for Jitter {
                 }
                 // Consecutive intervals. A non-positive interval means the stream is non-monotonic
                 // (Monotonicity's concern) and would make the statistic meaningless — skip the stream.
-                let intervals: Vec<f64> = stream
+                let all: Vec<(i64, i64)> = stream
                     .frames
                     .windows(2)
-                    .map(|w| w[1].ts.saturating_sub(w[0].ts) as f64)
+                    .map(|w| (w[0].ts, w[1].ts))
                     .collect();
-                if intervals.len() < Self::MIN_INTERVALS || intervals.iter().any(|d| *d <= 0.0) {
+                if all.len() < Self::MIN_INTERVALS || all.iter().any(|(a, b)| b <= a) {
+                    continue;
+                }
+                // An interval the recorder paused in is not this stream's timing: nothing was
+                // recorded on any stream, and `TEMPORAL.RECORDING_PAUSED` reports it once. Counted,
+                // a shuttle bag that paused 18 times made 69 streams jitter at once. Only an interval
+                // well above the stream's own cadence is a candidate, so two streams that merely
+                // take turns never read as a pause.
+                let mut sorted: Vec<i64> = all.iter().map(|(a, b)| b - a).collect();
+                sorted.sort_unstable();
+                let median = sorted[sorted.len() / 2];
+                let intervals: Vec<f64> = all
+                    .iter()
+                    .filter(|&&(a, b)| {
+                        b - a <= Self::PAUSE_FACTOR * median || silence.pause_within(a, b).is_none()
+                    })
+                    .map(|(a, b)| (b - a) as f64)
+                    .collect();
+                if intervals.len() < Self::MIN_INTERVALS {
                     continue;
                 }
                 let n = intervals.len() as f64;

@@ -9832,3 +9832,71 @@ fn poses_logged_at_one_instant_are_not_summed_as_a_turn_the_recorder_never_order
     let f = autonomy::ImuOdometryAgreement.run(&d);
     assert!(f.is_empty(), "{f:#?}");
 }
+
+#[test]
+fn a_recorder_pause_does_not_make_every_stream_jitter() {
+    const MS: i64 = 1_000_000;
+    let steady = |period: i64, offset: i64| -> Vec<i64> {
+        (0..12_000 / period)
+            .map(|k| k * period * MS + offset * MS)
+            .filter(|t| !(*t > 3_000 * MS && *t < 8_000 * MS))
+            .collect()
+    };
+    let jitters = |streams: Vec<veridex_core::cdm::Stream>| -> Vec<String> {
+        temporal::Jitter::default()
+            .run(&dataset(vec![episode(0, streams)]))
+            .into_iter()
+            .filter(|f| f.code == "TEMPORAL.JITTER")
+            .map(|f| f.message)
+            .collect()
+    };
+    // Two steady streams that both stop from 3 s to 8 s: the recorder paused, and neither stream's
+    // own timing is irregular. Counting the pause gave each a cv above 5.
+    let a = steady(20, 0);
+    let b = steady(50, 5);
+    let f = jitters(vec![stream("a", "c", None, &a), stream("b", "c", None, &b)]);
+    assert!(f.is_empty(), "{f:#?}");
+
+    // The same hole in one stream alone is that stream's, and still counts.
+    let whole: Vec<i64> = (0..240).map(|k| k * 50 * MS + 5 * MS).collect();
+    let f = jitters(vec![
+        stream("a", "c", None, &a),
+        stream("b", "c", None, &whole),
+    ]);
+    assert_eq!(f.len(), 1, "{f:#?}");
+    assert!(f[0].contains("stream `a`"), "{f:#?}");
+
+    // A stream that is irregular between the pauses is still reported.
+    let ragged: Vec<i64> = a
+        .iter()
+        .enumerate()
+        .map(|(k, t)| t + if k % 2 == 0 { 0 } else { 15 * MS })
+        .collect();
+    let f = jitters(vec![
+        stream("a", "c", None, &ragged),
+        stream("b", "c", None, &b),
+    ]);
+    assert_eq!(f.len(), 1, "{f:#?}");
+
+    // An interval up to three times the stream's median is the stream's own timing, even where
+    // nothing else logged through it: `a` steps 20, 20, 60 ms, and `b` is silent through each 60.
+    let mut turns = vec![0i64];
+    for k in 0..300 {
+        let step = if k % 3 == 2 { 60 } else { 20 };
+        turns.push(turns.last().unwrap() + step * MS);
+    }
+    let long: Vec<(i64, i64)> = turns
+        .windows(2)
+        .filter(|w| w[1] - w[0] == 60 * MS)
+        .map(|w| (w[0], w[1]))
+        .collect();
+    let other: Vec<i64> = (0..2_000)
+        .map(|k| k * 5 * MS + 2 * MS)
+        .filter(|t| !long.iter().any(|(a, b)| t > a && t < b))
+        .collect();
+    let f = jitters(vec![
+        stream("a", "c", None, &turns),
+        stream("b", "c", None, &other),
+    ]);
+    assert!(f.iter().any(|m| m.contains("stream `a`")), "{f:#?}");
+}

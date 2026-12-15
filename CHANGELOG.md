@@ -269,6 +269,14 @@ change. Runs end-to-end: ingest → validate → score → report → sign.
 
 ### Fixed
 
+- **A recorder pause no longer makes every stream jitter.** `TEMPORAL.JITTER` counted the intervals
+  in which the recorder stopped on every topic at once, so a shuttle bag that paused 18 times
+  reported 69 jittery streams, with mean intervals of seconds on 25 Hz sensors. An interval is now
+  left out when it is more than three times the stream's median and the recorder paused inside it,
+  by the same rule `TEMPORAL.RECORDING_PAUSED` uses (now one shared helper). On that bag the count
+  falls to 46, and those that remain report the streams' real intervals (for example `/drive_cmds`
+  at about 22 ms rather than 787 ms).
+
 - **A rig with several odometry topics keeps one trajectory instead of interleaving them.** Every
   `Odometry` topic fed one ego trajectory. A live 31-minute shuttle-bus bag records four: the INS's
   own, a fused localizer in `map`, a GNSS fix recast as odometry, and a wheel odometry stuck at the
