@@ -1269,6 +1269,38 @@ fn a_pause_on_every_stream_at_once_is_one_finding_not_one_per_stream() {
         gaps[0].message
     );
 
+    // A silence covering less than half of a gap is not the recorder's: `b` logs once in the middle
+    // of a 4 s hole in `a`, leaving silences of 2 s and 2 s on either side (each 50%), and once at
+    // 1.2 s into it (silences of 1.2 s and 2.8 s: 70%). Only a silence of at least half the gap is
+    // a pause; with `b` logging at 1 s, 2 s and 3 s (silences of 25%) it is `a`'s own gap.
+    for (inside, paused) in [
+        (vec![2_000i64], true),
+        (vec![1_200], true),
+        (vec![1_000, 2_000, 3_000], false),
+    ] {
+        let a: Vec<i64> = (0..100)
+            .map(|k| k * 100 * MS)
+            .filter(|t| !(*t > 3_000 * MS && *t < 7_000 * MS))
+            .collect();
+        let mut b: Vec<i64> = (0..200)
+            .map(|k| k * 50 * MS + 5 * MS)
+            .filter(|t| !(*t > 2_990 * MS && *t < 7_010 * MS))
+            .collect();
+        b.extend(inside.iter().map(|ms| (3_000 + ms) * MS));
+        b.sort_unstable();
+        // `b`'s own hole is bracketed by its frames at 2,955 ms and 7,055 ms; with them, the
+        // silences inside `a`'s hole run from 3,000 ms to `b`'s first frame inside it, and so on.
+        let d = dataset(vec![episode(
+            0,
+            vec![stream("a", "c", None, &a), stream("b", "c", None, &b)],
+        )]);
+        let f = temporal::Gaps::default().run(&d);
+        let a_gap = f
+            .iter()
+            .any(|x| x.code == "TEMPORAL.GAP" && x.message.contains("stream `a`"));
+        assert_eq!(a_gap, !paused, "inside {inside:?}: {f:#?}");
+    }
+
     // Alone, a stream's silence is that stream's gap: nothing else was recording to say otherwise.
     let alone = dataset(vec![episode(0, vec![stream("b", "c", None, &b)])]);
     let f = temporal::Gaps::default().run(&alone);
@@ -4025,6 +4057,21 @@ fn a_burst_of_poses_logged_at_once_is_not_a_teleport_but_a_jump_inside_one_still
     }
     let f = autonomy::EgoPoseContinuity::default()
         .run(&dataset(vec![rig_episode_with_ego(poses.clone())]));
+    assert!(
+        !f.iter().any(|x| x.code == "AUTONOMY.EGO_POSE_CONTINUITY"),
+        "{f:#?}"
+    );
+
+    // A recorder can also log a burst at one identical time, as a converted nuScenes log did. Those
+    // steps have no duration at all and say nothing about the cadence: counted, they make the median
+    // zero and switch the floor off, and the burst's 0.1 ms steps were teleports again.
+    let mut tied = Vec::new();
+    for p in &poses {
+        tied.push(p.clone());
+        tied.push(p.clone());
+        tied.push(p.clone());
+    }
+    let f = autonomy::EgoPoseContinuity::default().run(&dataset(vec![rig_episode_with_ego(tied)]));
     assert!(
         !f.iter().any(|x| x.code == "AUTONOMY.EGO_POSE_CONTINUITY"),
         "{f:#?}"
