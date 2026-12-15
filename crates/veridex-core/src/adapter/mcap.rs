@@ -28,9 +28,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use crate::cdm::{
-    Calibration, CameraIntrinsics, ClockKind, Dataset, EgoPose, Episode, Frame, Label, Modality,
-    PointField, Provenance, ProvenanceClass, ProvenanceElement, ProvenanceScope, Stream, Transform,
-    ValueRef,
+    Calibration, CameraIntrinsics, ClockKind, Dataset, Episode, Frame, Label, Modality, PointField,
+    Provenance, ProvenanceClass, ProvenanceElement, ProvenanceScope, Stream, Transform, ValueRef,
 };
 
 use super::{
@@ -666,10 +665,7 @@ impl Adapter for McapAdapter {
         // Autonomy rig metadata decoded from AV message *headers* (not their bulk payload): the ego
         // trajectory from Odometry, camera intrinsics from CameraInfo (first per camera topic), and the
         // static transform tree from TFMessage (first per parent→child edge). See `super::cdr`.
-        let mut ego_poses: Vec<EgoPose> = Vec::new();
-        // The body frame the trajectory is of; the first message that names one settles it, the way
-        // the first decoded intrinsics settle a camera's.
-        let mut ego_frame: Option<String> = None;
+        let mut ego = super::rosmsg::EgoSources::default();
         let mut intrinsics: BTreeMap<String, CameraIntrinsics> = BTreeMap::new();
         let mut transforms: BTreeMap<(String, String), Transform> = BTreeMap::new();
         // Edges the recording republished with a different pose — a rig whose frames moved, read as
@@ -810,8 +806,7 @@ impl Adapter for McapAdapter {
                     gnss_travel: &mut builder.gnss_travel,
                     imu_rotation: &mut builder.imu_rotation,
                     values: &mut builder.values,
-                    ego_poses: &mut ego_poses,
-                    ego_frame: &mut ego_frame,
+                    ego: &mut ego,
                     intrinsics: &mut intrinsics,
                     transforms: &mut transforms,
                     moved_frames: &mut moved_frames,
@@ -885,6 +880,8 @@ impl Adapter for McapAdapter {
             .collect();
 
         // Assemble the decoded rig calibration (transform tree + camera intrinsics), if any.
+        // The ego trajectory, from one odometry topic, ordered by timestamp.
+        let (ego_poses, ego_frame, ego_note) = ego.finish(transforms.keys());
         let calibration = if transforms.is_empty() && intrinsics.is_empty() {
             None
         } else {
@@ -892,13 +889,6 @@ impl Adapter for McapAdapter {
                 transforms: transforms.into_values().collect(),
                 intrinsics: intrinsics.into_values().collect(),
             })
-        };
-        // The ego trajectory, ordered by timestamp (messages arrive in log order, but sort to be safe).
-        let ego_poses = if ego_poses.is_empty() {
-            None
-        } else {
-            ego_poses.sort_by_key(|p| p.ts);
-            Some(ego_poses)
         };
 
         // Dataset metadata and provenance: the format plus whatever the header honestly records.
@@ -1197,6 +1187,7 @@ impl Adapter for McapAdapter {
                     u.push(SharedCounterProbe::note());
                 }
                 u.extend(localization);
+                u.extend(ego_note);
                 u
             },
             omitted_fields: vec![

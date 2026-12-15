@@ -3950,6 +3950,50 @@ fn an_ego_trajectory_whose_time_never_advances_says_it_judged_nothing() {
     assert_eq!(f[0].code, "AUTONOMY.EGO_POSE_UNMEASURED");
 }
 
+/// A recorder under load drains its queue in bursts: poses its localizer sampled 40 ms apart are
+/// logged a tenth of a millisecond apart. Divided by that tenth, a shuttle bus's 16 cm step read as
+/// 1,600 m/s, and a real bag carried 57 such "teleports". No step is timed shorter than the
+/// trajectory's own cadence now — and a genuine jump is still one, at the cadence or inside a burst.
+#[test]
+fn a_burst_of_poses_logged_at_once_is_not_a_teleport_but_a_jump_inside_one_still_is() {
+    const MS: i64 = 1_000_000;
+    // 25 Hz at 4 m/s; every fifth pose logged 0.1 ms after the one before it.
+    let mut poses = Vec::new();
+    let (mut t, mut x) = (0i64, 0.0);
+    for k in 0..50 {
+        poses.push(ego(t, x, 0.0));
+        x += 0.16;
+        t += if k % 5 == 4 { MS / 10 } else { 40 * MS };
+    }
+    let f = autonomy::EgoPoseContinuity::default()
+        .run(&dataset(vec![rig_episode_with_ego(poses.clone())]));
+    assert!(
+        !f.iter().any(|x| x.code == "AUTONOMY.EGO_POSE_CONTINUITY"),
+        "{f:#?}"
+    );
+
+    // A 50 m reset inside a burst is 1,250 m/s even timed at the cadence; one between two poses on
+    // cadence is too.
+    for at in [4usize, 7] {
+        let mut jumped = poses.clone();
+        for p in &mut jumped[at + 1..] {
+            p.pose.translation[0] += 50.0;
+        }
+        let f = autonomy::EgoPoseContinuity::default()
+            .run(&dataset(vec![rig_episode_with_ego(jumped)]));
+        let breaks: Vec<_> = f
+            .iter()
+            .filter(|x| x.code == "AUTONOMY.EGO_POSE_CONTINUITY")
+            .collect();
+        assert_eq!(breaks.len(), 1, "jump after pose {at}: {f:#?}");
+        assert!(
+            breaks[0].message.contains("1 discontinuity"),
+            "{}",
+            breaks[0].message
+        );
+    }
+}
+
 /// The same boundary for the trajectory: "fewer than two poses" means **exactly two** is the shortest
 /// trajectory that can be judged, and it must be judged rather than abstained on.
 #[test]
@@ -4844,6 +4888,48 @@ fn a_camera_no_sensor_can_reach_is_not_a_resolved_rig() {
             .all(|x| x.code != "AUTONOMY.CAMERA_FRAME_UNRELATED"),
         "a two-camera rig wired into one tree is the ordinary case"
     );
+}
+
+#[test]
+fn cameras_the_tree_never_mentions_are_unknown_not_disconnected_from_each_other() {
+    // A shuttle bag whose transform tree held one edge, `map -> base_link`: neither camera frame is
+    // in it. Each is reported once as unknown. The camera-to-camera rule took the first camera as its
+    // anchor anyway, found the anchor in no component, and then listed it among the cameras nothing
+    // joins it to: "no chain joins camera_front, camera_rear to camera_front".
+    for placed in [&[][..], &["camera_front"][..]] {
+        let mut transforms = vec![xf("map", "base_link"), xf("base_link", "lidar_top")];
+        for f in placed {
+            transforms.push(xf("base_link", f));
+        }
+        let cal = veridex_core::cdm::Calibration {
+            transforms,
+            intrinsics: vec![],
+        };
+        let mut d = rig_with_frames(
+            Some(cal),
+            &[("lidar", "lidar_top"), ("cam", "camera_front")],
+        );
+        let mut rear = rig_stream("rear", Modality::Video, 1_000_000_000);
+        rear.frame_id = Some("camera_rear".to_string());
+        d.episodes[0].streams.push(rear);
+
+        let f = autonomy::SensorFrameResolution.run(&d);
+        assert!(
+            f.iter()
+                .all(|x| x.code != "AUTONOMY.CAMERA_FRAME_UNRELATED"),
+            "placed {placed:?}: {f:#?}"
+        );
+        let unknown: Vec<&str> = f
+            .iter()
+            .filter(|x| x.code == "AUTONOMY.SENSOR_FRAME_UNKNOWN")
+            .map(|x| x.message.as_str())
+            .collect();
+        assert!(
+            unknown.iter().any(|m| m.contains("`camera_rear`")),
+            "placed {placed:?}: {f:#?}"
+        );
+        assert_eq!(unknown.len(), 2 - placed.len(), "placed {placed:?}: {f:#?}");
+    }
 }
 
 fn wired_rig() -> veridex_core::cdm::Calibration {

@@ -276,6 +276,14 @@ trajectory **and the ego velocity behind it** — a vehicle's speed and yaw rate
 pose's 36-element covariance. The bulk payload — the points, the pixels — is fingerprinted, never
 decoded.
 
+A rig often publishes more than one `Odometry`: the INS's own solution, a localizer's estimate in
+`map`, a GNSS position recast as odometry, the wheel odometry. Each is the vehicle's motion in its own
+frame and from its own origin, so they are never pooled into one trajectory. One topic is kept: one
+whose body frame the recording's transform tree names, since that is the body the sensors can be
+related to, and among those (or among all, when the tree names none) the one with the most poses.
+Ties go to the first topic by name. The others are listed in an `Odometry` coverage note with their
+pose counts.
+
 One message type is read for what it says about the **rig** rather than about the world. A ROS driver
 written with `diagnostic_updater` publishes its own state, and the `diagnostic_aggregator` beside it
 republishes the whole rig's, so a recording made while a sensor was failing usually carries the

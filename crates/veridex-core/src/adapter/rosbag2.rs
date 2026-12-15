@@ -37,9 +37,8 @@ use std::path::{Path, PathBuf};
 use sha2::{Digest, Sha256};
 
 use crate::cdm::{
-    Calibration, CameraIntrinsics, ClockKind, Dataset, EgoPose, Episode, Frame, Modality,
-    PointField, Provenance, ProvenanceClass, ProvenanceElement, ProvenanceScope, Stream, Transform,
-    ValueRef,
+    Calibration, CameraIntrinsics, ClockKind, Dataset, Episode, Frame, Modality, PointField,
+    Provenance, ProvenanceClass, ProvenanceElement, ProvenanceScope, Stream, Transform, ValueRef,
 };
 
 use super::sqlite::{SqliteDb, Value};
@@ -446,9 +445,7 @@ struct BagContents {
     streams: BTreeMap<String, StreamBuilder>,
     min_ts: Option<i64>,
     max_ts: Option<i64>,
-    ego_poses: Vec<EgoPose>,
-    /// The body frame the trajectory is of; the first message that names one settles it.
-    ego_frame: Option<String>,
+    ego: super::rosmsg::EgoSources,
     intrinsics: BTreeMap<String, CameraIntrinsics>,
     transforms: BTreeMap<(String, String), Transform>,
     /// Edges the recording republished with a different pose — a rig whose frames moved, read as one
@@ -825,8 +822,7 @@ fn read_db(
                 gnss_travel: &mut builder.gnss_travel,
                 imu_rotation: &mut builder.imu_rotation,
                 values: &mut builder.values,
-                ego_poses: &mut contents.ego_poses,
-                ego_frame: &mut contents.ego_frame,
+                ego: &mut contents.ego,
                 intrinsics: &mut contents.intrinsics,
                 transforms: &mut contents.transforms,
                 moved_frames: &mut contents.moved_frames,
@@ -978,8 +974,7 @@ fn read_mcap_shard(
                 gnss_travel: &mut builder.gnss_travel,
                 imu_rotation: &mut builder.imu_rotation,
                 values: &mut builder.values,
-                ego_poses: &mut contents.ego_poses,
-                ego_frame: &mut contents.ego_frame,
+                ego: &mut contents.ego,
                 intrinsics: &mut contents.intrinsics,
                 transforms: &mut contents.transforms,
                 moved_frames: &mut contents.moved_frames,
@@ -1429,7 +1424,7 @@ impl Adapter for Rosbag2Adapter {
         let mut unread_sources = Vec::new();
         let localization = contents
             .moved_frames
-            .take_localization(!contents.ego_poses.is_empty());
+            .take_localization(!contents.ego.is_empty());
         if !contents.moved_frames.is_empty() {
             unread_sources.push(UnmappedField {
                 source_path: "tf".into(),
@@ -1593,6 +1588,7 @@ impl Adapter for Rosbag2Adapter {
             }
         }
 
+        let (ego_poses, ego_frame, ego_note) = contents.ego.finish(contents.transforms.keys());
         let calibration = if contents.transforms.is_empty() && contents.intrinsics.is_empty() {
             None
         } else {
@@ -1600,13 +1596,6 @@ impl Adapter for Rosbag2Adapter {
                 transforms: contents.transforms.into_values().collect(),
                 intrinsics: contents.intrinsics.into_values().collect(),
             })
-        };
-        let ego_poses = if contents.ego_poses.is_empty() {
-            None
-        } else {
-            let mut poses = contents.ego_poses;
-            poses.sort_by_key(|p| p.ts);
-            Some(poses)
         };
 
         let mut metadata = vec![("source_format".into(), FORMAT.to_string())];
@@ -1690,7 +1679,7 @@ impl Adapter for Rosbag2Adapter {
                 task: None,
                 labels: Vec::new(),
                 ego_poses,
-                ego_frame: contents.ego_frame,
+                ego_frame,
                 // Deliberately not the manifest's `message_count`. That is a bag-wide total across
                 // every topic, while `declared_frame_count` is what one episode's streams are each
                 // expected to hold — the boundary check would compare 363 messages against the
@@ -1796,6 +1785,7 @@ impl Adapter for Rosbag2Adapter {
             unmapped_fields.push(super::mcap::SharedCounterProbe::note());
         }
         unmapped_fields.extend(localization);
+        unmapped_fields.extend(ego_note);
         if !ros_types.is_empty() {
             unmapped_fields.push(UnmappedField {
                 source_path: "message payloads".into(),

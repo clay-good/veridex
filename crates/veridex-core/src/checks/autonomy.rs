@@ -1686,6 +1686,21 @@ impl EgoPoseContinuity {
             // Steps this check could actually subtract. A trajectory whose timestamps never advance
             // yields none, and then every rule below is silent about a trajectory nobody measured.
             let mut measured = 0u64;
+            // The trajectory's own cadence: the median interval between poses that advanced. A
+            // recorder under load drains its queue in bursts and logs poses sampled tens of
+            // milliseconds apart within a fraction of one, and dividing a 20 cm step by that
+            // fraction reads a shuttle bus at 4 m/s as one moving at 1,700 m/s. A pose stream cannot
+            // be sampled faster than its own cadence, so no step is timed shorter than it; a jump at
+            // the stream's own rate measures exactly as before.
+            let cadence = {
+                let mut steps: Vec<i64> = poses
+                    .windows(2)
+                    .map(|p| p[1].ts.saturating_sub(p[0].ts))
+                    .filter(|&d| d > 0)
+                    .collect();
+                steps.sort_unstable();
+                steps.get(steps.len() / 2).copied().unwrap_or(0) as f64 / NS_PER_S
+            };
             for pair in poses.windows(2) {
                 let (a, b) = (&pair[0], &pair[1]);
                 let dt = b.ts.saturating_sub(a.ts) as f64 / NS_PER_S;
@@ -1693,6 +1708,7 @@ impl EgoPoseContinuity {
                     // Non-increasing pose timestamps are a monotonicity fault, not this check's.
                     continue;
                 }
+                let dt = dt.max(cadence);
                 let dx = b.pose.translation[0] - a.pose.translation[0];
                 let dy = b.pose.translation[1] - a.pose.translation[1];
                 let dz = b.pose.translation[2] - a.pose.translation[2];
@@ -2362,14 +2378,23 @@ impl Check for SensorFrameResolution {
             //
             // Asked once per episode over the camera frames alone: they are all in one component or
             // they are not, and the sensors' own reachability is the loop below.
-            if camera_frames.len() > 1 {
-                let first = camera_frames
+            // Only cameras the tree names: one it never mentions has no extrinsics at all, which the
+            // unknown-frame rule below reports per stream. Joining it would make the anchor a frame
+            // with no component, and the anchor then listed itself among the cameras nothing joins
+            // it to.
+            let placed_cameras: BTreeSet<&str> = camera_frames
+                .iter()
+                .copied()
+                .filter(|f| tree_frames.contains(f))
+                .collect();
+            if placed_cameras.len() > 1 {
+                let first = placed_cameras
                     .iter()
                     .copied()
                     .take(1)
                     .collect::<BTreeSet<_>>();
                 let anchor_component = tf_reachable_from_any(transforms, &first);
-                let stranded: Vec<&str> = camera_frames
+                let stranded: Vec<&str> = placed_cameras
                     .iter()
                     .copied()
                     .filter(|f| !anchor_component.contains(f))

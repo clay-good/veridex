@@ -303,6 +303,20 @@ No code until this change is approved; this is the build plan.
       comparison abstains because the batches never recorded the order of the turning. The certificate
       verifies offline and says NOT READY for those reasons. Raw `can_msgs/msg/Frame` decoding is
       exercised on the first log, not this one.
+      **Third real log run, 2026-12-15:** a live 31-minute shuttle-bus bag recorded through the
+      rosbag2 MCAP plugin (Hugging Face `xrkong/nuway_rosbag`, MIT, 1.32 GB, SHA-256
+      `0ce9ba71…869fe7`; kept in scratch). It holds 110 declared topics, 40 of them empty: two
+      Velodynes and five SICK LiDARs, two raw cameras, an SBG INS, `NavSatFix`, raw
+      `can_msgs/msg/Frame`, diagnostics, and four `Odometry` topics. `check` ran in 15 s at
+      195 MB peak. The first run had three false classes, now fixed with tests proven red: the four
+      odometry topics pooled into one trajectory (a 64,000 km/s "jump", a 24,000° IMU disagreement,
+      a 363 m GNSS one); 57 recorder bursts read as teleports up to 1,700 m/s (zero by header
+      stamp); and two cameras outside the transform tree reported as disconnected from each other.
+      What remains is true: `/tf_static` recorded nothing, so 27 sensors have no extrinsics; the
+      recorder paused 48 times on every stream at once (the GAP findings); `/scan` is empty in 231
+      of 233 sweeps; a SICK scanner's stamps step back by up to 7 ms; one point layout declares
+      `echo` twice; and a diagnostics node reported ERROR throughout. `certify` says NOT READY, and
+      the certificate verifies offline.
 - [x] Reproduce detection of an injected single-sensor sync drift and a LiDAR-camera miscalibration.
       The sync-drift half is reproduced end-to-end on a synthetic rig: `make_demo_mcap -- <out> av`
       writes a five-sensor MCAP rig (camera/LiDAR/IMU/GNSS/odometry) with the IMU span cut ~0.30 s,

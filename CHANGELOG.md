@@ -251,6 +251,27 @@ change. Runs end-to-end: ingest → validate → score → report → sign.
 
 ### Fixed
 
+- **A rig with several odometry topics keeps one trajectory instead of interleaving them.** Every
+  `Odometry` topic fed one ego trajectory. A live 31-minute shuttle-bus bag records four: the INS's
+  own, a fused localizer in `map`, a GNSS fix recast as odometry, and a wheel odometry stuck at the
+  origin. Sorted together, the trajectory jumped between them and "moved" at 64,000 km/s. The same
+  interleaving made the IMU "turn" 24,000° in ten seconds against it, and the GNSS disagree by 363 m.
+  One topic is kept now (one whose body the transform tree names, then the one with the most poses),
+  and the rest are listed in an `Odometry` coverage note. All three readers (MCAP, rosbag2, ROS 1)
+  share the rule.
+
+- **`AUTONOMY.EGO_POSE_CONTINUITY` no longer reads a recorder's burst as a teleport.** A recorder
+  under load logs poses sampled 40 ms apart within a tenth of a millisecond, and the same bag carried
+  57 "discontinuities" up to 1,700 m/s from that alone. Timed by the poses' own header stamps there
+  were none. No step is timed shorter than the trajectory's median interval now. A real jump at
+  that cadence, or inside a burst, still fires.
+
+- **Cameras the transform tree never mentions are no longer "disconnected from each other."** On a
+  bag whose tree was only `map -> base_link`, `AUTONOMY.CAMERA_FRAME_UNRELATED` took a camera with no
+  place in the tree as its anchor and then listed that same camera as one nothing joins it to:
+  "no chain joins camera_front, camera_rear to camera_front." The rule now compares only cameras the
+  tree places. A camera it never mentions is already reported as `AUTONOMY.SENSOR_FRAME_UNKNOWN`.
+
 - **`TEMPORAL.NON_MONOTONIC` now says how much of a stream is out of order.** The finding named only
   the first fault. On the nuScenes recording, `/imu` read "does not increase at frame 1" even though
   1,860 of its 1,897 steps repeat a timestamp. That message is identical to one duplicated frame. It

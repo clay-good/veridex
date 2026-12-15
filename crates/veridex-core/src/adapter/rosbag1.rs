@@ -43,8 +43,8 @@ use super::{
     Source, UnmappedField,
 };
 use crate::cdm::{
-    Calibration, CameraIntrinsics, ClockKind, Dataset, EgoPose, Episode, Frame, PointField,
-    Provenance, ProvenanceClass, ProvenanceElement, ProvenanceScope, Stream, Transform, ValueRef,
+    Calibration, CameraIntrinsics, ClockKind, Dataset, Episode, Frame, PointField, Provenance,
+    ProvenanceClass, ProvenanceElement, ProvenanceScope, Stream, Transform, ValueRef,
 };
 
 /// The format id this adapter reports, and the `source_format` it records.
@@ -278,6 +278,9 @@ impl Adapter for Rosbag1Adapter {
         // The rig, as the recording's own messages describe it: the transform tree its `TFMessage`s
         // publish and the intrinsics its `CameraInfo`s carry, both decoded from bodies rather than
         // claimed by a sidecar.
+        let (ego_poses, ego_frame, ego_note) =
+            std::mem::take(&mut walk.ego).finish(walk.transforms.keys());
+        walk.unmapped.extend(ego_note);
         let calibration = if walk.transforms.is_empty() && walk.intrinsics.is_empty() {
             None
         } else {
@@ -285,13 +288,6 @@ impl Adapter for Rosbag1Adapter {
                 transforms: std::mem::take(&mut walk.transforms).into_values().collect(),
                 intrinsics: std::mem::take(&mut walk.intrinsics).into_values().collect(),
             })
-        };
-        let ego_poses = if walk.ego_poses.is_empty() {
-            None
-        } else {
-            let mut poses = std::mem::take(&mut walk.ego_poses);
-            poses.sort_by_key(|p| p.ts);
-            Some(poses)
         };
         // An edge the recording republished with a different pose: a rig whose frames moved, read as
         // one that stood still. Disclosed rather than dropped.
@@ -377,7 +373,7 @@ impl Adapter for Rosbag1Adapter {
                 task: None,
                 labels: vec![],
                 ego_poses,
-                ego_frame: walk.ego_frame.clone(),
+                ego_frame: ego_frame.clone(),
                 declared_frame_count: None,
             }],
             calibration,
@@ -496,8 +492,7 @@ struct Walk {
     /// The `callerid` the bag header names, where it names one.
     recorder: Option<String>,
     /// The rig, as the recording's own messages describe it.
-    ego_poses: Vec<EgoPose>,
-    ego_frame: Option<String>,
+    ego: super::rosmsg::EgoSources,
     intrinsics: BTreeMap<String, CameraIntrinsics>,
     transforms: BTreeMap<(String, String), Transform>,
     moved_frames: super::cdr::MovingFrames,
@@ -641,8 +636,7 @@ impl Walk {
         let Self {
             connections,
             messages,
-            ego_poses,
-            ego_frame,
+            ego,
             intrinsics,
             transforms,
             moved_frames,
@@ -690,8 +684,7 @@ impl Walk {
                 gnss_travel: &mut acc.gnss_travel,
                 imu_rotation: &mut acc.imu_rotation,
                 values: &mut acc.values,
-                ego_poses,
-                ego_frame,
+                ego,
                 intrinsics,
                 transforms,
                 moved_frames,

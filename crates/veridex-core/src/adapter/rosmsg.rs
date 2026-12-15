@@ -36,12 +36,99 @@ pub(crate) struct BodyTargets<'a> {
     /// Per-window rotation from the same stream's `Imu` bodies.
     pub imu_rotation: &'a mut super::cdr::ImuRotationAccum,
     pub values: &'a mut super::stats::StreamValues,
-    pub ego_poses: &'a mut Vec<EgoPose>,
-    /// The body frame the trajectory is of; the first message that names one settles it.
-    pub ego_frame: &'a mut Option<String>,
+    /// The ego trajectory, kept apart per odometry topic until the recording has been read.
+    pub ego: &'a mut EgoSources,
     pub intrinsics: &'a mut BTreeMap<String, CameraIntrinsics>,
     pub transforms: &'a mut BTreeMap<(String, String), Transform>,
     pub moved_frames: &'a mut super::cdr::MovingFrames,
+}
+
+/// The ego trajectory as the recording's odometry topics gave it, one account per topic.
+///
+/// A rig commonly publishes more than one `Odometry`: the wheel odometry in `odom`, a localizer's
+/// fused estimate in `map`, an INS's own solution, a GNSS position recast as odometry. Each is the
+/// vehicle's motion, but in its own frame and from its own origin. Pooled into one list and sorted
+/// by time they interleave, and the trajectory jumps between them on every other sample: one real
+/// shuttle bag read that way "moved" at 64,000 km/s and "turned" 24,000 degrees in ten seconds.
+/// The CDM holds one trajectory, so one account is kept whole and the others are disclosed.
+#[derive(Debug, Default)]
+pub(crate) struct EgoSources {
+    /// Per topic: its poses in arrival order, and the body frame its first message named.
+    by_topic: BTreeMap<String, EgoAccount>,
+}
+
+/// One odometry topic's poses, and the body frame its first message named.
+type EgoAccount = (Vec<EgoPose>, Option<String>);
+
+impl EgoSources {
+    pub(crate) fn push(&mut self, topic: &str, pose: EgoPose, frame: Option<String>) {
+        let (poses, first_frame) = self.by_topic.entry(topic.to_string()).or_default();
+        poses.push(pose);
+        if first_frame.is_none() {
+            *first_frame = frame;
+        }
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.by_topic.is_empty()
+    }
+
+    /// The trajectory, ordered by time; the body frame it is of; and, when other odometry topics
+    /// were set aside, the note that says which.
+    ///
+    /// The trajectory is what relates the vehicle to the sensors mounted on it, so an account of a
+    /// body the rig's transform tree names (`transforms`, as parent→child edges) is preferred. Among
+    /// those, or among all when none is, the topic with the most poses is kept — the densest account
+    /// of the motion — and a tie goes to the first topic by name, so the choice does not depend on
+    /// the order the recording was read in.
+    pub(crate) fn finish<'t>(
+        self,
+        transforms: impl IntoIterator<Item = &'t (String, String)>,
+    ) -> (
+        Option<Vec<EgoPose>>,
+        Option<String>,
+        Option<super::UnmappedField>,
+    ) {
+        let mut sources: Vec<(String, EgoAccount)> = self.by_topic.into_iter().collect();
+        let named: std::collections::BTreeSet<&str> = transforms
+            .into_iter()
+            .flat_map(|(parent, child)| [parent.as_str(), child.as_str()])
+            .collect();
+        let placed = |frame: &Option<String>| frame.as_deref().is_some_and(|f| named.contains(f));
+        // Stable over a list already in name order, so equal keys keep their name order.
+        sources.sort_by(|a, b| {
+            placed(&b.1 .1)
+                .cmp(&placed(&a.1 .1))
+                .then(b.1 .0.len().cmp(&a.1 .0.len()))
+        });
+        let mut sources = sources.into_iter();
+        let Some((kept, (mut poses, frame))) = sources.next() else {
+            return (None, None, None);
+        };
+        poses.sort_by_key(|p| p.ts);
+        let others: Vec<String> = sources
+            .map(|(topic, (p, _))| format!("`{topic}` ({} poses)", p.len()))
+            .collect();
+        let note = (!others.is_empty()).then(|| super::UnmappedField {
+            source_path: "Odometry".into(),
+            note: format!(
+                "{} other odometry topic(s) were not read as the ego trajectory: {}. The CDM holds \
+                 one trajectory, and accounts from different sources — each in its own frame, from \
+                 its own origin — interleaved into it would read as the vehicle jumping between \
+                 them. `{kept}` was kept ({} poses{}).",
+                others.len(),
+                others.join(", "),
+                poses.len(),
+                match &frame {
+                    Some(f) if named.contains(f.as_str()) => {
+                        format!(", of `{f}`, which the transform tree places")
+                    }
+                    _ => String::new(),
+                }
+            ),
+        });
+        (Some(poses), frame, note)
+    }
 }
 
 /// Decode one message body into the autonomy CDM, returning whether the body decoded — or `None`
@@ -253,13 +340,14 @@ pub(crate) fn decode_body(
     } else if super::mcap::schema_is(ros_type, "Odometry") {
         match super::cdr::decode_odometry(data, enc) {
             Some(sample) => {
-                t.ego_poses.push(EgoPose {
-                    ts,
-                    pose: sample.pose,
-                });
-                if t.ego_frame.is_none() {
-                    *t.ego_frame = sample.child_frame;
-                }
+                t.ego.push(
+                    topic,
+                    EgoPose {
+                        ts,
+                        pose: sample.pose,
+                    },
+                    sample.child_frame,
+                );
                 // The ego's own velocity, where the message carries it: a vehicle's speed and yaw
                 // rate are measurements, and this stream had none to grade.
                 if let Some(twist) = sample.twist {
@@ -440,8 +528,7 @@ mod tests {
         gnss_travel: super::super::cdr::GnssTravelAccum,
         imu_rotation: super::super::cdr::ImuRotationAccum,
         values: super::super::stats::StreamValues,
-        ego_poses: Vec<EgoPose>,
-        ego_frame: Option<String>,
+        ego: EgoSources,
         intrinsics: BTreeMap<String, CameraIntrinsics>,
         transforms: BTreeMap<(String, String), Transform>,
         moved_frames: super::super::cdr::MovingFrames,
@@ -460,8 +547,7 @@ mod tests {
                     gnss_travel: &mut self.gnss_travel,
                     imu_rotation: &mut self.imu_rotation,
                     values: &mut self.values,
-                    ego_poses: &mut self.ego_poses,
-                    ego_frame: &mut self.ego_frame,
+                    ego: &mut self.ego,
                     intrinsics: &mut self.intrinsics,
                     transforms: &mut self.transforms,
                     moved_frames: &mut self.moved_frames,
@@ -477,6 +563,7 @@ mod tests {
         /// What the body left behind, rendered so two runs can be compared exactly.
         fn summary(self) -> String {
             let measured = self.values.finish();
+            let (poses, frame, _) = self.ego.finish(self.transforms.keys());
             format!(
                 "fields={:?} points={:?} images={:?} fix={:?} health={:?} values={:?} poses={:?} frame={:?} intrinsics={:?} transforms={:?}",
                 self.point_fields,
@@ -485,8 +572,8 @@ mod tests {
                 self.fix_availability.finish(),
                 self.diagnostics.finish(),
                 measured.map(|(a, names)| (a.stats(), a.dim_stats(), names)),
-                self.ego_poses,
-                self.ego_frame,
+                poses,
+                frame,
                 self.intrinsics,
                 self.transforms,
             )

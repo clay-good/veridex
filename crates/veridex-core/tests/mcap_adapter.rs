@@ -4950,3 +4950,109 @@ fn a_shared_counter_needs_interleaving_channels_and_ignores_unnumbered_ones() {
         "the unnumbered channel must not hide the shared counter"
     );
 }
+
+#[test]
+fn a_rig_with_several_odometry_topics_keeps_one_trajectory_rather_than_interleaving_them() {
+    // A shuttle bus recorded four `Odometry` topics: the INS's own, a localizer's fused estimate in
+    // `map`, a GNSS position recast as odometry, and a wheel odometry stuck at the origin. Pooled and
+    // sorted by time, the trajectory jumped between them on every other pose and "moved" at
+    // 64,000 km/s. Two accounts of one drive, 300 m apart in origin, reproduce it.
+    let odom = |frame: &str, child: &str, x: f64| {
+        let mut b = Cdr::new();
+        b.header(frame);
+        b.string(child);
+        for v in [x, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0] {
+            b.f64(v);
+        }
+        b.buf
+    };
+    let tf = {
+        let mut b = Cdr::new();
+        b.u32(1);
+        b.header("base_link");
+        b.string("lidar");
+        for v in [0.5, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0] {
+            b.f64(v);
+        }
+        b.buf
+    };
+    // `/odometry/global` (20 poses, of `base_link`) beside `/odom` (`wheels`, `n_odom` poses).
+    let record = |n_odom: u64, with_tf: bool| {
+        let mut msgs = Vec::new();
+        if with_tf {
+            msgs.push(("tf2_msgs/msg/TFMessage", "/tf_static", 0, 0, tf.clone()));
+        }
+        for k in 0..30u64 {
+            let x = k as f64 * 0.4; // 4 m/s at 10 Hz
+            if k < 20 {
+                msgs.push((
+                    "nav_msgs/msg/Odometry",
+                    "/odometry/global",
+                    0,
+                    k * 100_000_000,
+                    odom("map", "base_link", 300.0 + x),
+                ));
+            }
+            if k < n_odom {
+                msgs.push((
+                    "nav_msgs/msg/Odometry",
+                    "/odom",
+                    0,
+                    k * 100_000_000 + 50_000_000,
+                    odom("odom", "wheels", x),
+                ));
+            }
+        }
+        ingest_bytes(&build_mcap_records(&msgs))
+    };
+
+    let ingested = record(12, false);
+    let ep = &ingested.dataset.episodes[0];
+    let poses = ep.ego_poses.as_ref().expect("a trajectory");
+    assert_eq!(poses.len(), 20, "one topic's poses, not both topics'");
+    assert!(
+        poses.iter().all(|p| p.pose.translation[0] >= 300.0),
+        "every pose is the kept topic's: {poses:?}"
+    );
+    assert_eq!(ep.ego_frame.as_deref(), Some("base_link"));
+    let findings =
+        veridex_core::checks::autonomy::EgoPoseContinuity::default().run(&ingested.dataset);
+    assert!(
+        !findings
+            .iter()
+            .any(|f| f.code == "AUTONOMY.EGO_POSE_CONTINUITY"),
+        "{findings:#?}"
+    );
+    // The account set aside is named, with why, rather than dropped without a word.
+    let note = |i: &veridex_core::adapter::Ingested| {
+        i.report
+            .unmapped_fields
+            .iter()
+            .find(|u| u.source_path == "Odometry")
+            .expect("the other odometry topic is disclosed")
+            .note
+            .clone()
+    };
+    let n = note(&ingested);
+    assert!(n.contains("`/odom` (12 poses)"), "{n}");
+    assert!(n.contains("`/odometry/global` was kept (20 poses)"), "{n}");
+
+    // With nothing to place either body, the denser account is kept.
+    let ingested = record(30, false);
+    assert_eq!(
+        ingested.dataset.episodes[0].ego_frame.as_deref(),
+        Some("wheels")
+    );
+    // With a transform tree that names `base_link`, the account of that body is kept even though
+    // the other is denser: it is the one the sensors can be related to.
+    let ingested = record(30, true);
+    assert_eq!(
+        ingested.dataset.episodes[0].ego_frame.as_deref(),
+        Some("base_link")
+    );
+    let n = note(&ingested);
+    assert!(
+        n.contains("of `base_link`, which the transform tree places"),
+        "{n}"
+    );
+}
