@@ -526,8 +526,9 @@ measurement abstains any more — a DBC decodes each frame into named signal val
 conversion to each sample, and Veridex measures both. Nor does a robot arm or an IMU recorded to an
 MCAP or to a bag of either ROS generation: a `sensor_msgs/msg/JointState`, a `sensor_msgs/msg/Imu`, the
 `geometry_msgs/msg/Twist` a mobile base is driven by, the `Wrench` its gripper feels, and the
-one-scalar readings beside them (`Temperature`, `Range`, …) carry nothing but
-their measurements, so those are read and summarized per dimension. The abstention remains for every
+one-scalar readings beside them (`Temperature`, `Range`, …), and the bare `std_msgs` floats and float
+arrays vehicle telemetry is published as (a speed, a steering angle, a `[speed, steering]` drive
+command) carry nothing but their measurements, so those are read and summarized per dimension. The abstention remains for every
 other container payload — the imagery, the point clouds — which Veridex fingerprints without
 interpreting.)
 
