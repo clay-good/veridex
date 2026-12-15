@@ -4895,3 +4895,58 @@ fn a_vehicle_driving_through_the_map_frame_is_not_a_rig_whose_sensors_moved() {
     let report = drive(("map", "base_link"), false);
     assert!(report.unread_sources.iter().any(|u| u.source_path == "tf"));
 }
+
+#[test]
+fn a_shared_counter_needs_interleaving_channels_and_ignores_unnumbered_ones() {
+    let shared = |msgs: &[(&str, &str, u32, u64, Vec<u8>)]| {
+        ingest_bytes(&build_mcap_records(msgs))
+            .report
+            .unmapped_fields
+            .iter()
+            .any(|u| u.source_path == "message.sequence")
+    };
+    // Two publishers whose own counters happen never to meet — one numbers from 1, the other from
+    // 1000 — collide with nothing, and are still two per-channel counters, not one shared.
+    let mut msgs = Vec::new();
+    for k in 0..20u32 {
+        let t = k as u64 * 100_000_000;
+        msgs.push((
+            "sensor_msgs/msg/PointCloud2",
+            "/lidar",
+            1 + k,
+            t,
+            b"p".to_vec(),
+        ));
+        msgs.push(("sensor_msgs/msg/Imu", "/imu", 1000 + k, t, b"p".to_vec()));
+    }
+    assert!(
+        !shared(&msgs),
+        "disjoint ranges are not evidence of sharing"
+    );
+
+    // A file-wide counter beside a channel that leaves `sequence` at 0 is still a file-wide
+    // counter: an unused field repeating 0 is not two publishers reusing a number.
+    let mut msgs = Vec::new();
+    for k in 0..20u64 {
+        let t = k * 100_000_000;
+        msgs.push((
+            "sensor_msgs/msg/PointCloud2",
+            "/lidar",
+            (2 * k + 1) as u32,
+            t,
+            b"p".to_vec(),
+        ));
+        msgs.push((
+            "sensor_msgs/msg/Imu",
+            "/imu",
+            (2 * k + 2) as u32,
+            t,
+            b"p".to_vec(),
+        ));
+        msgs.push(("sensor_msgs/msg/NavSatFix", "/gps", 0, t, b"p".to_vec()));
+    }
+    assert!(
+        shared(&msgs),
+        "the unnumbered channel must not hide the shared counter"
+    );
+}
