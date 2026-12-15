@@ -4067,9 +4067,9 @@ fn a_burst_of_poses_logged_at_once_is_not_a_teleport_but_a_jump_inside_one_still
     // zero and switch the floor off, and the burst's 0.1 ms steps were teleports again.
     let mut tied = Vec::new();
     for p in &poses {
-        tied.push(p.clone());
-        tied.push(p.clone());
-        tied.push(p.clone());
+        tied.push(*p);
+        tied.push(*p);
+        tied.push(*p);
     }
     let f = autonomy::EgoPoseContinuity::default().run(&dataset(vec![rig_episode_with_ego(tied)]));
     assert!(
