@@ -5358,4 +5358,61 @@ fn a_drive_command_published_as_a_bare_array_is_graded_per_element() {
         .observed_body_decodes
         .expect("bodies were tried");
     assert_eq!((decodes.attempted, decodes.failed), (2, 2));
+
+    // `data_offset` is padding the layout says to skip: the elements start after it.
+    let with_offset = |head: f32, x: f32| {
+        let mut b = float32_array_body(&[head, x, 0.5]);
+        b[8..12].copy_from_slice(&1u32.to_le_bytes());
+        b
+    };
+    let offset: Vec<Vec<u8>> = (0..30).map(|i| with_offset(9.0e6, i as f32)).collect();
+    let d = ingest_bytes(&build_mcap_series(
+        "std_msgs/msg/Float32MultiArray",
+        "/offset",
+        &offset,
+    ))
+    .dataset;
+    let stream = &d.episodes[0].streams[0];
+    assert_eq!(
+        stream.dim_names.as_ref().map(Vec::len),
+        Some(2),
+        "the padding is not an element"
+    );
+    let first = &stream.observed_dim_stats.as_ref().expect("measured")[0];
+    assert_eq!((first.stats.min, first.stats.max), (0.0, 29.0), "{first:?}");
+    // An offset past the end of the data is not this message.
+    let mut past = float32_array_body(&[1.0]);
+    past[8..12].copy_from_slice(&2u32.to_le_bytes());
+    let d = ingest_bytes(&build_mcap_series(
+        "std_msgs/msg/Float32MultiArray",
+        "/past",
+        &[past],
+    ))
+    .dataset;
+    let decodes = d.episodes[0].streams[0]
+        .observed_body_decodes
+        .expect("tried");
+    assert_eq!((decodes.attempted, decodes.failed), (1, 1));
+
+    // An array wider than a vector is bulk data: decoded, and not graded element by element. At the
+    // limit it is still graded.
+    for (width, graded) in [(64, true), (65, false)] {
+        let wide: Vec<Vec<u8>> = (0..30)
+            .map(|i| float32_array_body(&vec![i as f32; width]))
+            .collect();
+        let d = ingest_bytes(&build_mcap_series(
+            "std_msgs/msg/Float32MultiArray",
+            "/wide",
+            &wide,
+        ))
+        .dataset;
+        let stream = &d.episodes[0].streams[0];
+        let decodes = stream.observed_body_decodes.expect("tried");
+        assert_eq!(
+            (decodes.attempted, decodes.failed),
+            (30, 0),
+            "width {width}"
+        );
+        assert_eq!(stream.observed_dim_stats.is_some(), graded, "width {width}");
+    }
 }
