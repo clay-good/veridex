@@ -476,6 +476,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_run_of_zero_samples_describes_no_gap() {
+        let stts = |entries: &[(u32, u32)]| {
+            let mut b = vec![0u8; 4];
+            b.extend_from_slice(&(entries.len() as u32).to_be_bytes());
+            for (count, delta) in entries {
+                b.extend_from_slice(&count.to_be_bytes());
+                b.extend_from_slice(&delta.to_be_bytes());
+            }
+            b
+        };
+        // An empty run's delta is not a wait any frame made, and a table of only those measured nothing.
+        assert_eq!(
+            longest_gap_ns(&stts(&[(0, 900), (5, 10)]), 1000),
+            Some(10_000_000)
+        );
+        assert_eq!(longest_gap_ns(&stts(&[(0, 900)]), 1000), None);
+    }
+
+    #[test]
     fn a_non_container_is_rejected_by_name() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("not.mp4");

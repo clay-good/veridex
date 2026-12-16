@@ -268,6 +268,9 @@ impl Walk {
         }
         let frames = *self.blocks.get(&track)?;
         let (first, last) = *self.span.get(&track)?;
+        // The three guards below overlap, so no one of them can be moved by one without another
+        // catching the case: a single counted frame is a single block, whose span is zero ticks; a
+        // positive span at a positive scale is a positive number of seconds.
         let ticks = last.checked_sub(first).filter(|t| *t > 0)?;
         let seconds = ticks as f64 * self.scale_ns as f64 / 1e9;
         (frames > 1 && seconds > 0.0).then(|| (frames - 1) as f64 / seconds)
@@ -661,4 +664,101 @@ fn doc_type(header: &[u8]) -> Option<String> {
         .into_iter()
         .find(|c| c.id == ID_DOC_TYPE)
         .and_then(|c| text(c.payload))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An element whose id is written as `id`'s significant bytes and whose size fits one byte.
+    fn el(id: u64, payload: &[u8]) -> Vec<u8> {
+        let mut out: Vec<u8> = id
+            .to_be_bytes()
+            .into_iter()
+            .skip_while(|&b| b == 0)
+            .collect();
+        assert!(payload.len() < 0x7F, "these fixtures write one-byte sizes");
+        out.push(0x80 | payload.len() as u8);
+        out.extend_from_slice(payload);
+        out
+    }
+
+    /// A one-frame `SimpleBlock` on track 1 at `tick` ticks into its cluster.
+    fn block(tick: i16) -> Vec<u8> {
+        let [hi, lo] = tick.to_be_bytes();
+        el(ID_SIMPLE_BLOCK, &[0x81, hi, lo, 0x80, 0])
+    }
+
+    /// A Matroska file with one video track, `default_duration` if given, and one block per tick.
+    fn probe_file(default_duration: Option<u8>, ticks: &[i16]) -> MediaProbe {
+        let mut entry = el(ID_TRACK_NUMBER, &[1]);
+        entry.extend(el(ID_TRACK_TYPE, &[TRACK_TYPE_VIDEO as u8]));
+        if let Some(ns) = default_duration {
+            entry.extend(el(ID_DEFAULT_DURATION, &[ns]));
+        }
+        let mut segment = el(ID_TRACKS, &el(ID_TRACK_ENTRY, &entry));
+        let blocks: Vec<u8> = ticks.iter().flat_map(|t| block(*t)).collect();
+        segment.extend(el(ID_CLUSTER, &blocks));
+        let mut bytes = el(ID_EBML, &el(ID_DOC_TYPE, b"matroska"));
+        bytes.extend(el(ID_SEGMENT, &segment));
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("f.mkv");
+        std::fs::write(&path, &bytes).unwrap();
+        probe(&path).unwrap()
+    }
+
+    #[test]
+    fn an_unsigned_integer_is_up_to_eight_bytes() {
+        assert_eq!(uint(&[0xFF; 8]), Some(u64::MAX));
+        assert_eq!(uint(&[0x01; 9]), None);
+        assert_eq!(uint(&[]), None);
+    }
+
+    #[test]
+    fn a_timestamp_scale_of_zero_leaves_the_format_default() {
+        let mut walk = Walk::default();
+        walk.read_info(&el(ID_TIMESTAMP_SCALE, &[0]));
+        assert_eq!(walk.scale_ns, DEFAULT_TIMESTAMP_SCALE);
+        walk.read_info(&el(ID_TIMESTAMP_SCALE, &[1]));
+        assert_eq!(walk.scale_ns, 1);
+    }
+
+    #[test]
+    fn a_zero_pixel_dimension_declares_no_size() {
+        let mut entry = el(ID_TRACK_NUMBER, &[1]);
+        entry.extend(el(ID_TRACK_TYPE, &[TRACK_TYPE_VIDEO as u8]));
+        let mut video = el(ID_PIXEL_WIDTH, &[0]);
+        video.extend(el(ID_PIXEL_HEIGHT, &[0]));
+        entry.extend(el(ID_VIDEO, &video));
+        let mut walk = Walk::default();
+        walk.read_tracks(&el(ID_TRACK_ENTRY, &entry));
+        let track = walk.video.expect("the video track is still read");
+        assert_eq!((track.width, track.height), (None, None));
+    }
+
+    #[test]
+    fn a_default_duration_of_zero_is_no_rate_and_the_blocks_are_measured_instead() {
+        // 0, 40, 80 ms: 25 fps from the blocks. Read as a duration, zero is an infinite rate.
+        let p = probe_file(Some(0), &[0, 40, 80]);
+        assert_eq!(p.params.fps, Some(25.0));
+    }
+
+    #[test]
+    fn one_block_states_no_gap() {
+        assert_eq!(probe_file(None, &[0]).longest_frame_gap_ns, None);
+        assert_eq!(
+            probe_file(None, &[0, 40]).longest_frame_gap_ns,
+            Some(40_000_000)
+        );
+    }
+
+    #[test]
+    fn two_blocks_on_one_timestamp_still_leave_the_gaps_measurable() {
+        // A repeated timestamp is a step of zero, not a step backwards: the track still has timing.
+        assert_eq!(
+            probe_file(None, &[0, 0, 40]).longest_frame_gap_ns,
+            Some(40_000_000)
+        );
+    }
 }
