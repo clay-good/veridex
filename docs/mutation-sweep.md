@@ -163,11 +163,11 @@ survivors traced back to that. Eight were rules (width and height share a row), 
 | Site | The rule | Pinned by |
 | --- | --- | --- |
 | `matroska.rs` `buf.len() > 8` in `uint` | An EBML unsigned integer may be a full eight bytes | `media::matroska::tests::an_unsigned_integer_is_up_to_eight_bytes` |
-| `matroska.rs` `TimestampScale` `*n > 0` | A scale of zero leaves the format's default of 1 ms | `…::a_timestamp_scale_of_zero_leaves_the_format_default` |
-| `matroska.rs` `PixelWidth` / `PixelHeight` `*n > 0` | A zero dimension declares no size, as with KITTI and `CameraInfo` | `…::a_zero_pixel_dimension_declares_no_size` |
-| `matroska.rs` `DefaultDuration` `*ns > 0` | A zero duration is no rate; the rate is measured from the blocks instead of reported as infinite | `…::a_default_duration_of_zero_is_no_rate_and_the_blocks_are_measured_instead` |
-| `matroska.rs` `blocks > 1` in `longest_gap_ns` | One block states no gap | `…::one_block_states_no_gap` |
-| `matroska.rs` `step < 0` | Two blocks on one timestamp are a zero step, not a backwards one, so the track's gaps stay measurable | `…::two_blocks_on_one_timestamp_still_leave_the_gaps_measurable` |
+| `matroska.rs` `TimestampScale` `*n > 0` | A scale of zero leaves the format's default of 1 ms | `media::matroska::tests::a_timestamp_scale_of_zero_leaves_the_format_default` |
+| `matroska.rs` `PixelWidth` / `PixelHeight` `*n > 0` | A zero dimension declares no size, as with KITTI and `CameraInfo` | `media::matroska::tests::a_zero_pixel_dimension_declares_no_size` |
+| `matroska.rs` `DefaultDuration` `*ns > 0` | A zero duration is no rate; the rate is measured from the blocks instead of reported as infinite | `media::matroska::tests::a_default_duration_of_zero_is_no_rate_and_the_blocks_are_measured_instead` |
+| `matroska.rs` `blocks > 1` in `longest_gap_ns` | One block states no gap | `media::matroska::tests::one_block_states_no_gap` |
+| `matroska.rs` `step < 0` | Two blocks on one timestamp are a zero step, not a backwards one, so the track's gaps stay measurable | `media::matroska::tests::two_blocks_on_one_timestamp_still_leave_the_gaps_measurable` |
 | `media.rs` `count > 0` in the `stts` walk | A run of zero samples describes no gap | `media::tests::a_run_of_zero_samples_describes_no_gap` |
 
 The other thirteen:

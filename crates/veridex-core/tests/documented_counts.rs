@@ -339,10 +339,18 @@ fn the_mutation_sweep_ledger_names_tests_that_exist() {
         {
             continue;
         }
-        // `cdr::tests::x` is a unit test in `src/adapter/cdr.rs`; anything else is an integration
-        // test file under `tests/`.
+        // `cdr::tests::x` is a unit test in `src/adapter/cdr.rs`, and `media::matroska::tests::x`
+        // one in `src/media/matroska.rs`; anything else is an integration test file under `tests/`.
         let file = match module.strip_suffix("::tests") {
-            Some(unit) => root().join(format!("crates/veridex-core/src/adapter/{unit}.rs")),
+            Some(unit) => {
+                let unit = unit.replace("::", "/");
+                let adapter = root().join(format!("crates/veridex-core/src/adapter/{unit}.rs"));
+                if adapter.exists() {
+                    adapter
+                } else {
+                    root().join(format!("crates/veridex-core/src/{unit}.rs"))
+                }
+            }
             None => root().join(format!(
                 "crates/veridex-core/tests/{}.rs",
                 module.rsplit("::").next().unwrap_or(module)
